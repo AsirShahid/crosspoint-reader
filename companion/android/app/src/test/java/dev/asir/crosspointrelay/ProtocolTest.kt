@@ -81,14 +81,14 @@ class ProtocolTest {
 
     @Test
     fun aChunkStaysInsideOneMessageAtEveryMtu() {
-        // base64 grows 3 bytes to 4, plus the small JSON envelope around it.
-        val chunk = ByteArray(Protocol.CHUNK_BYTES) { 'x'.code.toByte() }
-        val encoded = android.util.Base64.encodeToString(chunk, android.util.Base64.NO_WRAP)
+        // base64 grows 3 bytes to 4 (rounded up to a multiple of 4), plus the JSON envelope around
+        // it. Computed arithmetically: android.util.Base64 is a stub in JVM unit tests.
+        val encoded = 4 * ((Protocol.CHUNK_BYTES + 2) / 3)
         // Generous fixed widths for id and offset: {"t":"data","id":N,"o":M,"d":""}
         val envelope = """{"t":"data","id":4294967295,"o":4294967295,"d":""}""".length
         assertTrue(
-            "chunk message must fit MAX_MESSAGE (was ${encoded.length + envelope})",
-            encoded.length + envelope < Protocol.MAX_MESSAGE,
+            "chunk message must fit MAX_MESSAGE (was ${encoded + envelope})",
+            encoded + envelope < Protocol.MAX_MESSAGE,
         )
     }
 

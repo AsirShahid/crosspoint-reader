@@ -124,7 +124,9 @@ class RelaySession(
                     "req" -> {
                         if (handleRequest(msg)) synced++
                     }
-                    "get" -> handleGet(msg)
+                    "get" -> {
+                        if (handleGet(msg)) synced++
+                    }
                     "bye" -> return Outcome(true, "Synced with reader $firmware ($synced call(s))", synced)
                 }
             }
@@ -155,21 +157,23 @@ class RelaySession(
      * Streams one book (protocol 2): the reader asked for [msg]'s path; fetch it with the reader's
      * inbox token and push it back in chunks as it arrives, so the book never sits in the phone's
      * memory. The reader writes a .part file and only keeps the book when the closing "end" byte
-     * count matches, so a dropped link loses nothing.
+     * count matches, so a dropped link loses nothing. True when the book was fully delivered.
      */
-    private suspend fun handleGet(msg: JSONObject) {
+    private suspend fun handleGet(msg: JSONObject): Boolean {
         val id = msg.optLong("id")
         val path = msg.optString("p")
         var offset = 0L
         val startedAt = System.currentTimeMillis()
         var accepted = false
+        var metaSent = false
 
         val status = client.stream(
             path,
             onMeta = { code, length ->
                 val meta = JSONObject().put("t", "meta").put("id", id).put("s", code)
                 meta.put("len", length ?: JSONObject.NULL)
-                accepted = code in 200..299 && send(meta.toString())
+                metaSent = send(meta.toString())
+                accepted = metaSent && code in 200..299
             },
             onChunk = { chunk ->
                 if (!accepted) {
@@ -186,15 +190,19 @@ class RelaySession(
         )
 
         if (status !in 200..299 || !accepted) {
-            send(JSONObject().put("t", "err").put("id", id).put("s", status).toString())
+            // The reader learns the failure from "meta" when that got through; only send "err" when it
+            // did not, so no unread message is left in its inbox for the next request to trip over.
+            if (!metaSent) {
+                send(JSONObject().put("t", "err").put("id", id).put("s", status).toString())
+            }
             SyncLog.add(false, "Book transfer failed: HTTP $status at ${offset / 1024} KB")
-            return
+            return false
         }
 
         val ended = send(JSONObject().put("t", "end").put("id", id).put("n", offset).toString())
         val seconds = ((System.currentTimeMillis() - startedAt) / 1000).coerceAtLeast(1)
         SyncLog.add(ended, "Sent ${path.substringAfterLast('/')} (${offset / 1024} KB in ${seconds}s)")
-        if (ended) synced++
+        return ended
     }
 
     private fun describe(method: String, body: String?, response: KosyncClient.Response): String {

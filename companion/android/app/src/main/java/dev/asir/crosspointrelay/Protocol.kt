@@ -11,10 +11,8 @@ import java.util.UUID
  */
 object Protocol {
     // 1: progress relay only. 2 adds streamed book transfer (docs/ble-book-transfer.md in the
-    // firmware repository). The reader accepts either and upgrades itself from our hello.
+    // firmware repository). A v1 reader ignores the transfer messages, so the app still works.
     const val VERSION = 2
-    // Version 1 readers ignore the transfer messages; the app falls back to the progress relay.
-    const val MIN_VERSION = 1
     val SERVICE: UUID = UUID.fromString("15775fd0-4c21-4d3d-bb7c-43f7af860001")
     val INFO: UUID = UUID.fromString("15775fd0-4c21-4d3d-bb7c-43f7af860002")
     val TX: UUID = UUID.fromString("15775fd0-4c21-4d3d-bb7c-43f7af860003") // reader -> phone (notify)
