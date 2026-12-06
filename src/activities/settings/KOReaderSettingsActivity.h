@@ -13,7 +13,12 @@ class KOReaderSettingsActivity final : public UiListActivity {
  public:
   explicit KOReaderSettingsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
 
+#if CROSSPOINT_BLE_SYNC
+  // Sync Connection and Sync On Book Open lead the list in Bluetooth-sync builds.
+  static constexpr int MENU_ITEMS = 15;
+#else
   static constexpr int MENU_ITEMS = 13;
+#endif
 
   void render(RenderLock&&) override;
 

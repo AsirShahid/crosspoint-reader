@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <optional>
 
 #include "Epub/Section.h"
 #include "EpubReaderUtils.h"
@@ -24,6 +25,7 @@
 #include "components/UiAppHelpers.h"  // list icons for the compare rows
 #include "fontIds.h"
 #include "network/WifiPowerSaveGuard.h"
+#include "sync/BleSyncLink.h"
 #include "sync/SyncEngine.h"
 #include "util/PluginEvents.h"
 #include "util/PluginHttp.h"
@@ -40,7 +42,7 @@ constexpr fui::ActionId ACTION_ROW = 1;
 KOReaderSyncActivity::KOReaderSyncActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                            const std::string& epubPath, CrossPointPosition localPosition,
                                            SavedProgressPosition localKoPos, std::string localChapterName,
-                                           const bool pluginEventsOnly)
+                                           const bool pluginEventsOnly, const bool autoSync)
     : Activity("KOReaderSync", renderer, mappedInput),
       UiAppHost(renderer),
       epubPath(epubPath),
@@ -49,7 +51,8 @@ KOReaderSyncActivity::KOReaderSyncActivity(GfxRenderer& renderer, MappedInputMan
       remoteProgress{},
       remotePosition{},
       localProgress(std::move(localKoPos)),
-      pluginEventsOnly(pluginEventsOnly) {}
+      pluginEventsOnly(pluginEventsOnly),
+      autoSync(autoSync) {}
 
 void KOReaderSyncActivity::ensureEpubLoaded() {
   if (!epub) {
@@ -86,7 +89,19 @@ void KOReaderSyncActivity::saveProgressAndReturn(int spineIndex, int page) {
   returnToReader();
 }
 
-void KOReaderSyncActivity::returnToReader() { activityManager.goToReader(epubPath); }
+void KOReaderSyncActivity::returnToReader() {
+  syncEngine::noteSyncedBook(epubPath);
+  activityManager.goToReader(epubPath);
+}
+
+void KOReaderSyncActivity::failWith(const char* message) {
+  {
+    RenderLock lock(*this);
+    state = SYNC_FAILED;
+    statusMessage = message;
+  }
+  requestUpdate(true);
+}
 
 bool KOReaderSyncActivity::smartSyncEnabled() const {
   return KOREADER_STORE.getSyncBehavior() == KOReaderSyncBehavior::SMART;
@@ -118,6 +133,27 @@ void KOReaderSyncActivity::onWifiSelectionComplete(const bool success) {
   WiFi.setSleep(false);
   LOG_DBG("KOSync", "WiFi sleep disabled for sync");
 
+  beginSync();
+}
+
+void KOReaderSyncActivity::startBluetooth() {
+  bluetoothActive = true;
+  if (!bleSyncLink::open()) {
+    LOG_ERR("KOSync", "Bluetooth sync: radio did not start");
+    failWith(tr(STR_BT_START_FAILED));
+    return;
+  }
+  KOReaderSyncClient::setRelay(&bleSyncLink::exchange);
+  phoneDeadline = millis() + (autoSync ? AUTO_PHONE_WAIT_MS : PHONE_WAIT_MS);
+  {
+    RenderLock lock(*this);
+    state = CONNECTING;
+    statusMessage = tr(STR_WAITING_FOR_PHONE);
+  }
+  requestUpdate(true);
+}
+
+void KOReaderSyncActivity::beginSync() {
   if (pluginEventsOnly) {
     {
       RenderLock lock(*this);
@@ -143,7 +179,8 @@ void KOReaderSyncActivity::onWifiSelectionComplete(const bool success) {
 }
 
 void KOReaderSyncActivity::performSync() {
-  WifiPowerSaveGuard psGuard;
+  std::optional<WifiPowerSaveGuard> psGuard;
+  if (!bluetoothActive) psGuard.emplace();
   // One status line covers the whole exchange: rendering is locked on C3 while it runs.
   {
     RenderLock lock(*this);
@@ -309,12 +346,13 @@ void KOReaderSyncActivity::performUpload() {
   KOReaderSyncClient::Error result;
   {
     // Restore power-save before esp_wifi_stop below; set_ps on a stopped radio fails.
-    WifiPowerSaveGuard psGuard;
+    std::optional<WifiPowerSaveGuard> psGuard;
+    if (!bluetoothActive) psGuard.emplace();
     result = syncEngine::push(progress);
   }
 
   // Drop the radio while user reads the result; full teardown happens at silent reboot.
-  esp_wifi_stop();
+  if (!bluetoothActive) esp_wifi_stop();
 
   if (result != KOReaderSyncClient::OK) {
     {
@@ -342,10 +380,15 @@ void KOReaderSyncActivity::onEnter() {
   app.on(ACTION_ROW, &KOReaderSyncActivity::onResultRow, this);
   app.setScreen(&KOReaderSyncActivity::resultScreen, this);
 
-  // Check for credentials first (plugin-events-only mode needs none).
-  if (!pluginEventsOnly && !KOREADER_STORE.hasCredentials()) {
+  // Check for credentials first (plugin-events-only mode needs none; over Bluetooth the phone has them).
+  if (!pluginEventsOnly && !KOREADER_STORE.canSyncProgress()) {
     state = NO_CREDENTIALS;
     requestUpdate();
+    return;
+  }
+
+  if (!pluginEventsOnly && KOREADER_STORE.usesBluetooth()) {
+    startBluetooth();
     return;
   }
 
@@ -367,6 +410,11 @@ void KOReaderSyncActivity::onEnter() {
 
 void KOReaderSyncActivity::onExit() {
   Activity::onExit();
+
+  if (bluetoothActive) {
+    KOReaderSyncClient::setRelay(nullptr);
+    bleSyncLink::close();
+  }
 
   if (wifiActivated) {
     WiFi.disconnect(false);
@@ -576,6 +624,15 @@ void KOReaderSyncActivity::render(RenderLock&&) {
     return;
   }
 
+  if (state == CONNECTING && bluetoothActive) {
+    UITheme::drawCenteredText(renderer, screen, UI_10_FONT_ID, top, statusMessage.c_str(), true, EpdFontFamily::BOLD);
+    UITheme::drawCenteredText(renderer, screen, UI_10_FONT_ID, top + 40, tr(STR_PHONE_SYNC_HINT));
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    renderer.displayBuffer();
+    return;
+  }
+
   if (state == SHOWING_RESULT) {
     // Comparison rows + option selection render through the FreeInkApp
     // (themed rows, tap-flash); the header above shows "Progress Found".
@@ -620,6 +677,30 @@ void KOReaderSyncActivity::render(RenderLock&&) {
 }
 
 void KOReaderSyncActivity::loop() {
+  if (state == CONNECTING && bluetoothActive) {
+    if (bleSyncLink::ready()) {
+      LOG_DBG("KOSync", "Phone ready, starting sync");
+      beginSync();
+      return;
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      returnToReader();
+      return;
+    }
+    if (static_cast<long>(millis() - phoneDeadline) >= 0) {
+      LOG_INF("KOSync", "Bluetooth sync: phone did not connect");
+      if (autoSync) {
+        returnToReader();
+        return;
+      }
+      failWith(tr(STR_PHONE_NOT_FOUND));
+    }
+    return;
+  }
+
+  // Sync On Book Open never leaves a failure on screen: show it briefly, then the book.
+  if (autoSync && state == SYNC_FAILED && autoReturnAt == 0) autoReturnAt = millis() + 2500;
+
   if (state == NO_CREDENTIALS || state == SYNC_FAILED || state == UPLOAD_COMPLETE || state == SYNC_COMPLETE) {
     if (autoReturnAt != 0 && millis() >= autoReturnAt) {
       returnToReader();

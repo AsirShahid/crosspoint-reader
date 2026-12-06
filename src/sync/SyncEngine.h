@@ -45,6 +45,12 @@ KOReaderSyncClient::Error push(const KOReaderProgress& progress);
 KOReaderProgress localProgress(const std::string& documentHash, const std::string& bookPath, Epub* epub,
                                const CrossPointPosition& position, const SavedProgressPosition& saved);
 
+// Sync On Book Open (Bluetooth only). True when the book just opened should sync now: the
+// setting is on and no sync returned to this book in the last two minutes. Claiming records it.
+bool claimSyncOnOpen(const std::string& bookPath);
+// A sync is returning to this book.
+void noteSyncedBook(const std::string& bookPath);
+
 // Sync On Sleep. The reader records its book and position before sleep starts;
 // syncOnSleep() runs after the reader has closed, when its memory is free.
 void noteSleepBook(const std::string& bookPath, const CrossPointPosition& position);

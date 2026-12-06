@@ -12,6 +12,13 @@
 int KOReaderSyncClient::lastHttpCode = 0;
 
 namespace {
+KOReaderSyncClient::Relay relay = nullptr;
+}  // namespace
+
+void KOReaderSyncClient::setRelay(const Relay newRelay) { relay = newRelay; }
+bool KOReaderSyncClient::hasRelay() { return relay != nullptr; }
+
+namespace {
 // Device identifier for CrossPoint reader
 constexpr char DEVICE_NAME[] = "CrossPoint";
 
@@ -128,47 +135,51 @@ KOReaderSyncClient::Error KOReaderSyncClient::createUser() {
 KOReaderSyncClient::Error KOReaderSyncClient::getProgress(const std::string& documentHash,
                                                           KOReaderProgress& outProgress) {
   lastHttpCode = 0;
-  if (!KOREADER_STORE.hasCredentials()) {
-    LOG_DBG("KOSync", "No credentials configured");
-    return NO_CREDENTIALS;
-  }
+  const std::string path = "/syncs/progress/" + documentHash + "?position_kinds=locator,percentage";
+  int httpCode = 0;
+  std::string responseBody;
 
-  const std::string url =
-      KOREADER_STORE.getBaseUrl() + "/syncs/progress/" + documentHash + "?position_kinds=locator,percentage";
-  LOG_DBG("KOSync", "Getting progress: %s (heap: %u)", url.c_str(), (unsigned)ESP.getFreeHeap());
-  if (insufficientHeap()) return LOW_MEMORY;
+  if (relay) {
+    LOG_DBG("KOSync", "Getting progress via relay: %s", path.c_str());
+    httpCode = relay("GET", path, "", responseBody);
+  } else {
+    if (!KOREADER_STORE.hasCredentials()) {
+      LOG_DBG("KOSync", "No credentials configured");
+      return NO_CREDENTIALS;
+    }
 
-  freeink::SecureHttpClient http;
-  http.setInsecure();
-  if (!http.begin(url)) {
-    LOG_ERR("KOSync", "Bad URL: %s", url.c_str());
-    return NETWORK_ERROR;
+    const std::string url = KOREADER_STORE.getBaseUrl() + path;
+    LOG_DBG("KOSync", "Getting progress: %s (heap: %u)", url.c_str(), (unsigned)ESP.getFreeHeap());
+    if (insufficientHeap()) return LOW_MEMORY;
+
+    freeink::SecureHttpClient http;
+    http.setInsecure();
+    if (!http.begin(url)) {
+      LOG_ERR("KOSync", "Bad URL: %s", url.c_str());
+      return NETWORK_ERROR;
+    }
+    applyCustomHeaders(http);
+    applyAuthHeaders(http);
+    httpCode = http.GET();
+    if (httpCode >= 200 && httpCode < 300 && httpCode != 204) responseBody = http.getString().c_str();
+    http.end();
   }
-  applyCustomHeaders(http);
-  applyAuthHeaders(http);
-  const int httpCode = http.GET();
   lastHttpCode = httpCode;
 
   LOG_DBG("KOSync", "Get progress response: %d", httpCode);
 
-  if (httpCode <= 0) {
-    http.end();
-    return NETWORK_ERROR;
-  }
+  if (httpCode <= 0) return NETWORK_ERROR;
 
   // 204 = success with no stored progress for this document (Spring-style
   // KOSync implementations; the reference server answers 200 with an empty
   // object instead). Map it to the same graceful no-remote-progress path as
   // 404 rather than falling through to SERVER_ERROR — see issue #2876.
-  if (httpCode == 204) {
-    http.end();
-    return NOT_FOUND;
-  }
+  if (httpCode == 204) return NOT_FOUND;
 
   if (httpCode >= 200 && httpCode < 300) {
     JsonDocument doc;
-    const DeserializationError error = deserializeJson(doc, http.getString().c_str());
-    http.end();
+    const DeserializationError error = deserializeJson(doc, responseBody);
+    responseBody.clear();
 
     if (error) {
       LOG_ERR("KOSync", "JSON parse failed: %s", error.c_str());
@@ -205,7 +216,6 @@ KOReaderSyncClient::Error KOReaderSyncClient::getProgress(const std::string& doc
     return OK;
   }
 
-  http.end();
   if (httpCode == 401) return AUTH_FAILED;
   if (httpCode == 404) return NOT_FOUND;
   return SERVER_ERROR;
@@ -213,14 +223,16 @@ KOReaderSyncClient::Error KOReaderSyncClient::getProgress(const std::string& doc
 
 KOReaderSyncClient::Error KOReaderSyncClient::updateProgress(const KOReaderProgress& progress) {
   lastHttpCode = 0;
-  if (!KOREADER_STORE.hasCredentials()) {
+  if (!relay && !KOREADER_STORE.hasCredentials()) {
     LOG_DBG("KOSync", "No credentials configured");
     return NO_CREDENTIALS;
   }
 
   const std::string url = KOREADER_STORE.getBaseUrl() + "/syncs/progress";
-  LOG_DBG("KOSync", "Updating progress: %s (heap: %u)", url.c_str(), (unsigned)ESP.getFreeHeap());
-  if (insufficientHeap()) return LOW_MEMORY;
+  if (!relay) {
+    LOG_DBG("KOSync", "Updating progress: %s (heap: %u)", url.c_str(), (unsigned)ESP.getFreeHeap());
+    if (insufficientHeap()) return LOW_MEMORY;
+  }
 
   // Build JSON body
   JsonDocument doc;
@@ -272,17 +284,23 @@ KOReaderSyncClient::Error KOReaderSyncClient::updateProgress(const KOReaderProgr
 
   LOG_DBG("KOSync", "Request body: %s", body.c_str());
 
-  freeink::SecureHttpClient http;
-  http.setInsecure();
-  if (!http.begin(url)) {
-    LOG_ERR("KOSync", "Bad URL: %s", url.c_str());
-    return NETWORK_ERROR;
+  int httpCode = 0;
+  if (relay) {
+    std::string response;
+    httpCode = relay("PUT", "/syncs/progress", body, response);
+  } else {
+    freeink::SecureHttpClient http;
+    http.setInsecure();
+    if (!http.begin(url)) {
+      LOG_ERR("KOSync", "Bad URL: %s", url.c_str());
+      return NETWORK_ERROR;
+    }
+    applyCustomHeaders(http);
+    applyAuthHeaders(http);
+    http.addHeader("Content-Type", "application/json");
+    httpCode = http.sendRequest("PUT", body);
+    http.end();
   }
-  applyCustomHeaders(http);
-  applyAuthHeaders(http);
-  http.addHeader("Content-Type", "application/json");
-  const int httpCode = http.sendRequest("PUT", body);
-  http.end();
   lastHttpCode = httpCode;
 
   LOG_DBG("KOSync", "Update progress response: %d", httpCode);

@@ -1,5 +1,6 @@
 #include "SyncEngine.h"
 
+#include <Arduino.h>
 #include <KOReaderCredentialStore.h>
 #include <KOReaderDocumentId.h>
 #include <Logging.h>
@@ -19,6 +20,11 @@ std::string documentIdFor(const std::string& bookPath, const DocumentMatchMethod
 
 // Returns false only when clipping sync is enabled and failed.
 bool syncExtensions(const std::string& bookPath, const std::string& documentHash) {
+  // The phone relays progress only; bookmarks, clippings and sessions wait for a WiFi sync.
+  if (KOREADER_STORE.usesBluetooth()) {
+    LOG_INF("SYNC", "Extensions skipped: Bluetooth sync relays progress only");
+    return true;
+  }
   // Gate before allocating buffers or contacting the server.
   const bool clippings = KOREADER_STORE.getSyncClippings();
   const bool extensions = KOREADER_STORE.getServerType() != KOReaderServerType::KOSYNC;
@@ -83,4 +89,24 @@ syncEngine::Pull syncEngine::pull(const std::string& bookPath, const bool smartS
 
 KOReaderSyncClient::Error syncEngine::push(const KOReaderProgress& progress) {
   return KOReaderSyncClient::updateProgress(progress);
+}
+
+namespace {
+// The book a sync last returned to, and when. Opening it again from that return must not start
+// another sync. RAM only: a wake from deep sleep is a reset, and should sync.
+std::string lastSyncedBook;
+unsigned long lastSyncedAt = 0;
+constexpr unsigned long SYNC_ON_OPEN_QUIET_MS = 2UL * 60UL * 1000UL;
+}  // namespace
+
+void syncEngine::noteSyncedBook(const std::string& bookPath) {
+  lastSyncedBook = bookPath;
+  lastSyncedAt = millis();
+}
+
+bool syncEngine::claimSyncOnOpen(const std::string& bookPath) {
+  if (!KOREADER_STORE.usesBluetooth() || !KOREADER_STORE.getSyncOnOpen()) return false;
+  if (bookPath == lastSyncedBook && lastSyncedAt != 0 && millis() - lastSyncedAt < SYNC_ON_OPEN_QUIET_MS) return false;
+  noteSyncedBook(bookPath);
+  return true;
 }

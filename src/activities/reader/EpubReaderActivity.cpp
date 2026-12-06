@@ -787,6 +787,12 @@ void EpubReaderActivity::loop() {
 
   rememberBookOnceRendered();
 
+  // Sync On Book Open (Bluetooth): once the first page is on screen, so the saved position is real.
+  if (!syncOnOpenChecked && pageRendered.load(std::memory_order_acquire)) {
+    syncOnOpenChecked = true;
+    if (syncEngine::claimSyncOnOpen(epub->getPath()) && launchKOReaderSync(true)) return;
+  }
+
   // The radio stopped for a chapter build: once the render task has let go of the lock, that page
   // is on screen; once the build tick below has finished the chapter, no parser is left alive and
   // the radio may start again.
@@ -1423,7 +1429,7 @@ unsigned long EpubReaderActivity::confirmLongPressThreshold() const {
     case CrossPointSettings::LP_MENU_FOOTNOTES:
       return ReaderUtils::BOOKMARK_HOLD_MS;
     case CrossPointSettings::LP_MENU_KOSYNC:
-      return KOREADER_STORE.hasCredentials() ? ReaderUtils::GO_HOME_MS : 0;
+      return KOREADER_STORE.canSyncProgress() ? ReaderUtils::GO_HOME_MS : 0;
     case CrossPointSettings::LP_MENU_READER_MENU:
     case CrossPointSettings::LP_MENU_DISABLED:
     default:
@@ -1431,13 +1437,13 @@ unsigned long EpubReaderActivity::confirmLongPressThreshold() const {
   }
 }
 
-bool EpubReaderActivity::launchKOReaderSync() {
+bool EpubReaderActivity::launchKOReaderSync(const bool autoSync) {
   flushReaderSession();
 
   // Without a KOReader server the sync activity only brings the device online
   // and drains that outbox; a failed join exits back to the reader with the
   // events still queued.
-  if (!KOREADER_STORE.hasCredentials()) {
+  if (!KOREADER_STORE.canSyncProgress()) {
     activityManager.replaceActivity(std::make_unique<KOReaderSyncActivity>(
         renderer, mappedInput, epub->getPath(), getCurrentPosition(), SavedProgressPosition{}, "",
         /*pluginEventsOnly=*/true));
@@ -1489,8 +1495,10 @@ bool EpubReaderActivity::launchKOReaderSync() {
   }
   LOG_DBG("KOSync", "Epub released (heap after: %u)", (unsigned)ESP.getFreeHeap());
 
-  activityManager.replaceActivity(std::make_unique<KOReaderSyncActivity>(
-      renderer, mappedInput, savedEpubPath, localPos, std::move(localKoPos), std::move(localChapterName)));
+  activityManager.replaceActivity(std::make_unique<KOReaderSyncActivity>(renderer, mappedInput, savedEpubPath, localPos,
+                                                                         std::move(localKoPos),
+                                                                         std::move(localChapterName),
+                                                                         /*pluginEventsOnly=*/false, autoSync));
   return true;
 }
 
@@ -3516,7 +3524,7 @@ void EpubReaderActivity::restoreSavedPosition() {
 
 void EpubReaderActivity::prepareForSleep() {
   ReaderActivity::prepareForSleep();
-  if (!epub || !KOREADER_STORE.getSyncOnSleep() || !KOREADER_STORE.hasCredentials()) return;
+  if (!epub || !KOREADER_STORE.getSyncOnSleep() || !KOREADER_STORE.canSyncProgress()) return;
   // Sync On Sleep runs after this activity is gone, so hand over the position now.
   // ActivityManager already holds the render lock here; taking it again would deadlock.
   CrossPointPosition position = getCurrentPosition();

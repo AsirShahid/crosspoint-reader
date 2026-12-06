@@ -14,7 +14,7 @@
  * Activity for syncing reading progress with KOReader sync server.
  *
  * Flow:
- * 1. Connect to WiFi (if not connected)
+ * 1. Connect to WiFi (if not connected), or with Bluetooth sync wait for the phone to connect
  * 2. Calculate document hash
  * 3. Fetch remote progress
  * 4. Show comparison and options (Apply/Upload)
@@ -24,13 +24,16 @@ class KOReaderSyncActivity final : public Activity, private UiAppHost {
  public:
   explicit KOReaderSyncActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const std::string& epubPath,
                                 CrossPointPosition localPosition, SavedProgressPosition localKoPos,
-                                std::string localChapterName, const bool pluginEventsOnly = false);
+                                std::string localChapterName, const bool pluginEventsOnly = false,
+                                const bool autoSync = false);
 
   void onEnter() override;
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
   bool preventAutoSleep() override { return state == CONNECTING || state == SYNCING || state == UPLOADING; }
+  // Waiting for the phone: poll every pass so its hello is answered at once.
+  bool skipLoopDelay() override { return bluetoothActive && state == CONNECTING; }
 
  private:
   enum State {
@@ -80,7 +83,18 @@ class KOReaderSyncActivity final : public Activity, private UiAppHost {
   // plugged-outbox events instead of syncing progress.
   bool pluginEventsOnly = false;
 
+  // Bluetooth sync: the phone relays the progress calls (src/sync/BleSyncLink.h). autoSync is the
+  // Sync On Book Open launch: a shorter wait, and nothing to dismiss when the phone is not around.
+  bool bluetoothActive = false;
+  bool autoSync = false;
+  unsigned long phoneDeadline = 0;
+  static constexpr unsigned long PHONE_WAIT_MS = 45000;
+  static constexpr unsigned long AUTO_PHONE_WAIT_MS = 10000;
+
   void onWifiSelectionComplete(bool success);
+  void startBluetooth();
+  void beginSync();
+  void failWith(const char* message);
   void performSync();
   void performUpload();
   bool smartSyncEnabled() const;

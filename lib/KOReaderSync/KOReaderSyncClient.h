@@ -123,4 +123,14 @@ class KOReaderSyncClient {
 
   /** HTTP status code from the last request (for diagnostics). */
   static int lastHttpCode;
+
+  /**
+   * Optional transport for getProgress/updateProgress: a phone that performs the request for the
+   * reader (Bluetooth sync, src/sync/BleSyncLink.h). The phone holds the server login, so no
+   * credentials are needed while a relay is set. Returns the HTTP status (>0), 0 when the relay
+   * could not reach the server, or a negative value when the link failed.
+   */
+  using Relay = int (*)(const char* method, const std::string& path, const std::string& body, std::string& response);
+  static void setRelay(Relay relay);
+  static bool hasRelay();
 };

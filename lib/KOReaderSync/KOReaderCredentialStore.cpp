@@ -29,6 +29,8 @@ void KOReaderCredentialStore::toJson(JsonDocument& doc) const {
   doc["sendMetadata"] = getSendMetadata();
   doc["syncClippings"] = getSyncClippings();
   doc["syncOnSleep"] = getSyncOnSleep();
+  doc["syncOnOpen"] = getSyncOnOpen();
+  doc["syncTransport"] = static_cast<uint8_t>(getSyncTransport());
   doc["syncBehavior"] = static_cast<uint8_t>(getSyncBehavior());
   JsonArray headers = doc["headers"].to<JsonArray>();
   for (const auto& header : customHeaders) {
@@ -88,6 +90,10 @@ bool KOReaderCredentialStore::fromJson(JsonVariantConst doc) {
   setSendMetadata(doc["sendMetadata"] | false);
   setSyncClippings(doc["syncClippings"] | false);
   setSyncOnSleep(doc["syncOnSleep"] | false);
+  setSyncOnOpen(doc["syncOnOpen"] | false);
+  const uint8_t transport = doc["syncTransport"] | static_cast<uint8_t>(KOReaderSyncTransport::WIFI);
+  setSyncTransport(transport == static_cast<uint8_t>(KOReaderSyncTransport::BLUETOOTH) ? KOReaderSyncTransport::BLUETOOTH
+                                                                                      : KOReaderSyncTransport::WIFI);
 
   size_t headerIndex = 0;
   for (JsonObjectConst headerObj : doc["headers"].as<JsonArrayConst>()) {

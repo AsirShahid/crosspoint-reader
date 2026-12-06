@@ -1,0 +1,405 @@
+#include "BleSyncLink.h"
+
+#if CROSSPOINT_BLE_SYNC
+
+#include <ArduinoJson.h>
+#include <BlePageTurner.h>
+#include <Logging.h>
+#include <NimBLEDevice.h>
+#include <esp_timer.h>
+
+#include <atomic>
+#include <cstring>
+#include <utility>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+
+namespace {
+// One service, three characteristics (docs/ble-sync.md).
+constexpr char SERVICE_UUID[] = "15775fd0-4c21-4d3d-bb7c-43f7af860001";
+constexpr char INFO_UUID[] = "15775fd0-4c21-4d3d-bb7c-43f7af860002";
+constexpr char TX_UUID[] = "15775fd0-4c21-4d3d-bb7c-43f7af860003";  // reader -> phone, notify
+constexpr char RX_UUID[] = "15775fd0-4c21-4d3d-bb7c-43f7af860004";  // phone -> reader, write
+constexpr char DEVICE_NAME[] = "CrossPoint";
+
+constexpr int PROTOCOL_VERSION = 1;
+constexpr uint16_t PREFERRED_MTU = 247;
+constexpr uint16_t DEFAULT_MTU = 23;
+// Frame header: bit 7 marks the last frame of a message, bits 0-6 count frames (mod 128).
+constexpr uint8_t FRAME_LAST = 0x80;
+constexpr uint8_t FRAME_INDEX_MASK = 0x7F;
+// A KOSync progress record with metadata is well under 2 KB; anything larger is not ours.
+constexpr size_t MAX_MESSAGE = 4096;
+// Above the phone's own HTTP limits (10 s connect + 15 s read), so its answer is never cut off.
+constexpr uint32_t RESPONSE_TIMEOUT_MS = 30000;
+constexpr int LINK_FAILED = -1;
+
+uint32_t nowMs() { return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL); }
+
+// Shared with the NimBLE host task.
+std::atomic<bool> connected{false};
+std::atomic<bool> subscribed{false};
+std::atomic<uint16_t> connHandle{0};
+std::atomic<uint16_t> linkMtu{DEFAULT_MTU};
+// The connected phone's hello was answered. Cleared on disconnect: a reconnecting phone greets again.
+std::atomic<bool> helloDone{false};
+
+// Receive side: the host task reassembles frames into rxPartial and moves a finished message into
+// inbox, then gives inboxReady. Single slot: the phone sends one message per request.
+SemaphoreHandle_t rxMutex = nullptr;
+SemaphoreHandle_t inboxReady = nullptr;
+std::string rxPartial;
+uint8_t rxNextIndex = 0;
+bool rxOverflow = false;
+std::string inbox;
+bool inboxFull = false;
+
+// Main-loop state.
+bool linkOpen = false;
+uint32_t nextRequestId = 0;
+NimBLEServer* server = nullptr;
+NimBLECharacteristic* txChar = nullptr;
+
+void wakeWaiter() {
+  if (inboxReady) xSemaphoreGive(inboxReady);
+}
+
+class ServerCallbacks final : public NimBLEServerCallbacks {
+  void onConnect(NimBLEServer* srv, NimBLEConnInfo& info) override {
+    connHandle.store(info.getConnHandle());
+    linkMtu.store(DEFAULT_MTU);
+    connected.store(true);
+    // 7.5-15 ms intervals: a sync is a handful of round trips, so latency matters more than power.
+    srv->updateConnParams(info.getConnHandle(), 6, 12, 0, 200);
+    LOG_INF("BLESYNC", "Phone connected");
+  }
+
+  void onDisconnect(NimBLEServer*, NimBLEConnInfo&, const int reason) override {
+    connected.store(false);
+    subscribed.store(false);
+    helloDone.store(false);
+    if (rxMutex) {  // a half-received message dies with its link
+      xSemaphoreTake(rxMutex, portMAX_DELAY);
+      rxPartial.clear();
+      rxNextIndex = 0;
+      rxOverflow = false;
+      xSemaphoreGive(rxMutex);
+    }
+    LOG_INF("BLESYNC", "Phone disconnected (reason %d)", reason);
+    wakeWaiter();
+  }
+
+  void onMTUChange(const uint16_t mtu, NimBLEConnInfo&) override {
+    linkMtu.store(mtu);
+    LOG_DBG("BLESYNC", "MTU %u", mtu);
+  }
+};
+
+class TxCallbacks final : public NimBLECharacteristicCallbacks {
+  void onSubscribe(NimBLECharacteristic*, NimBLEConnInfo&, const uint16_t subValue) override {
+    subscribed.store((subValue & 0x0001) != 0);
+  }
+};
+
+class RxCallbacks final : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* characteristic, NimBLEConnInfo&) override {
+    const NimBLEAttValue value = characteristic->getValue();
+    if (value.size() < 1 || !rxMutex) return;
+    const uint8_t header = value.data()[0];
+    const bool last = (header & FRAME_LAST) != 0;
+    const uint8_t index = header & FRAME_INDEX_MASK;
+
+    xSemaphoreTake(rxMutex, portMAX_DELAY);
+    if (index != rxNextIndex) {
+      if (index == 0) {
+        // The previous message was abandoned; this frame starts a new one. (Index 0 where 0 is
+        // expected is either a new message or the 7-bit count wrapping inside a long one.)
+        rxPartial.clear();
+        rxOverflow = false;
+      } else {
+        rxOverflow = true;  // lost or reordered frame: discard the message at its end
+      }
+    }
+    rxNextIndex = static_cast<uint8_t>((index + 1) & FRAME_INDEX_MASK);
+    if (!rxOverflow) {
+      if (rxPartial.size() + value.size() - 1 > MAX_MESSAGE) {
+        rxOverflow = true;
+      } else {
+        rxPartial.append(reinterpret_cast<const char*>(value.data() + 1), value.size() - 1);
+      }
+    }
+    bool delivered = false;
+    if (last) {
+      if (!rxOverflow) {
+        inbox = std::move(rxPartial);
+        inboxFull = true;
+        delivered = true;
+      }
+      rxPartial.clear();
+      rxOverflow = false;
+      rxNextIndex = 0;
+    }
+    xSemaphoreGive(rxMutex);
+    if (delivered) wakeWaiter();
+  }
+};
+
+ServerCallbacks serverCallbacks;
+TxCallbacks txCallbacks;
+RxCallbacks rxCallbacks;
+
+// Takes the finished inbound message, if any.
+bool takeInbox(std::string& out) {
+  if (!rxMutex) return false;
+  xSemaphoreTake(rxMutex, portMAX_DELAY);
+  const bool had = inboxFull;
+  if (had) {
+    out = std::move(inbox);
+    inbox.clear();
+    inboxFull = false;
+  }
+  xSemaphoreGive(rxMutex);
+  return had;
+}
+
+// Waits for the next inbound message until deadlineMs. False on timeout or disconnect.
+bool receive(std::string& out, const uint32_t deadlineMs) {
+  while (true) {
+    if (takeInbox(out)) return true;
+    if (!connected.load()) return false;
+    const uint32_t now = nowMs();
+    if (static_cast<int32_t>(deadlineMs - now) <= 0) return false;
+    xSemaphoreTake(inboxReady, pdMS_TO_TICKS(deadlineMs - now));
+  }
+}
+
+// Sends one message as notification frames sized to the negotiated MTU.
+bool send(const std::string& message) {
+  if (!txChar || !connected.load() || !subscribed.load()) return false;
+  const uint16_t mtu = linkMtu.load() < PREFERRED_MTU ? linkMtu.load() : PREFERRED_MTU;
+  // ATT notification payload is MTU - 3; one more byte goes to the frame header.
+  const size_t chunk = static_cast<size_t>(mtu - 4);
+  uint8_t frame[PREFERRED_MTU];
+  size_t offset = 0;
+  uint8_t index = 0;
+  do {
+    const size_t len = (message.size() - offset) < chunk ? message.size() - offset : chunk;
+    const bool last = offset + len >= message.size();
+    frame[0] = static_cast<uint8_t>((index & FRAME_INDEX_MASK) | (last ? FRAME_LAST : 0));
+    memcpy(frame + 1, message.data() + offset, len);
+    // notify() fails while the host's buffers are all queued; give the controller time to drain.
+    bool sent = false;
+    for (int attempt = 0; attempt < 50 && !sent; ++attempt) {
+      if (!connected.load()) return false;
+      sent = txChar->notify(frame, len + 1, connHandle.load());
+      if (!sent) vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (!sent) {
+      LOG_ERR("BLESYNC", "Notify failed at frame %u", index);
+      return false;
+    }
+    offset += len;
+    index = static_cast<uint8_t>((index + 1) & FRAME_INDEX_MASK);
+  } while (offset < message.size());
+  return true;
+}
+
+// Handles a message outside a request: the phone's hello.
+void handleUnsolicited(const std::string& message) {
+  JsonDocument doc;
+  if (deserializeJson(doc, message) != DeserializationError::Ok) return;
+  if (doc["t"] != "hello") return;
+  JsonDocument reply;
+  reply["t"] = "hello";
+  reply["v"] = PROTOCOL_VERSION;
+  reply["fw"] = CROSSPOINT_VERSION;
+  std::string out;
+  serializeJson(reply, out);
+  helloDone.store(send(out));
+  LOG_INF("BLESYNC", "Hello from phone (app %s): %s", doc["app"] | "?", helloDone.load() ? "ready" : "reply failed");
+}
+
+void resetState() {
+  connected.store(false);
+  subscribed.store(false);
+  linkMtu.store(DEFAULT_MTU);
+  helloDone.store(false);
+  server = nullptr;
+  txChar = nullptr;
+  if (rxMutex) {
+    xSemaphoreTake(rxMutex, portMAX_DELAY);
+    rxPartial.clear();
+    rxPartial.shrink_to_fit();
+    inbox.clear();
+    inbox.shrink_to_fit();
+    inboxFull = false;
+    rxOverflow = false;
+    rxNextIndex = 0;
+    xSemaphoreGive(rxMutex);
+  }
+}
+}  // namespace
+
+bool bleSyncLink::compiledIn() { return true; }
+
+bool bleSyncLink::isOpen() { return linkOpen; }
+
+bool bleSyncLink::open() {
+  if (linkOpen) return true;
+  // The page turner owns the stack whenever it runs; it must be fully down before we take it.
+  if (!bleturner::stopNow(2000)) {
+    LOG_ERR("BLESYNC", "Page turner radio did not stop");
+    return false;
+  }
+  if (NimBLEDevice::isInitialized()) {
+    LOG_ERR("BLESYNC", "Bluetooth stack already in use");
+    return false;
+  }
+  if (!rxMutex) rxMutex = xSemaphoreCreateMutex();
+  if (!inboxReady) inboxReady = xSemaphoreCreateBinary();
+  if (!rxMutex || !inboxReady) {
+    LOG_ERR("BLESYNC", "OOM: semaphores");
+    return false;
+  }
+  resetState();
+
+  if (!NimBLEDevice::init(DEVICE_NAME)) {
+    LOG_ERR("BLESYNC", "NimBLE init failed");
+    return false;
+  }
+  NimBLEDevice::setMTU(PREFERRED_MTU);
+
+  server = NimBLEDevice::createServer();
+  server->setCallbacks(&serverCallbacks, false);
+  // A dropped link comes back: the phone retries while this sync still waits.
+  server->advertiseOnDisconnect(true);
+  NimBLEService* service = server->createService(SERVICE_UUID);
+  NimBLECharacteristic* info = service->createCharacteristic(INFO_UUID, NIMBLE_PROPERTY::READ);
+  char infoJson[96];
+  snprintf(infoJson, sizeof(infoJson), "{\"v\":%d,\"fw\":\"%s\"}", PROTOCOL_VERSION, CROSSPOINT_VERSION);
+  info->setValue(infoJson);
+  txChar = service->createCharacteristic(TX_UUID, NIMBLE_PROPERTY::NOTIFY);
+  txChar->setCallbacks(&txCallbacks);
+  NimBLECharacteristic* rx =
+      service->createCharacteristic(RX_UUID, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
+  rx->setCallbacks(&rxCallbacks);
+  if (!server->start()) {
+    LOG_ERR("BLESYNC", "GATT server start failed");
+    NimBLEDevice::deinit(true);
+    resetState();
+    return false;
+  }
+
+  // The 128-bit service UUID fills most of the 31-byte advertisement; the name goes in the scan response.
+  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+  NimBLEAdvertisementData advData;
+  advData.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
+  advData.setCompleteServices(NimBLEUUID(SERVICE_UUID));
+  NimBLEAdvertisementData scanData;
+  scanData.setName(DEVICE_NAME);
+  adv->setAdvertisementData(advData);
+  adv->setScanResponseData(scanData);
+  adv->enableScanResponse(true);
+  // 50-100 ms: found quickly by a phone's low-duty background scan, and only for a few seconds.
+  adv->setMinInterval(80);
+  adv->setMaxInterval(160);
+  if (!adv->start()) {
+    LOG_ERR("BLESYNC", "Advertising start failed");
+    NimBLEDevice::deinit(true);
+    resetState();
+    return false;
+  }
+  linkOpen = true;
+  LOG_INF("BLESYNC", "Advertising for the phone");
+  return true;
+}
+
+bool bleSyncLink::ready() {
+  if (!linkOpen || !connected.load()) return false;
+  std::string message;
+  while (takeInbox(message)) handleUnsolicited(message);
+  return helloDone.load() && subscribed.load();
+}
+
+bool bleSyncLink::waitReady(const uint32_t timeoutMs) {
+  const uint32_t deadline = nowMs() + timeoutMs;
+  while (linkOpen) {
+    if (ready()) return true;
+    const uint32_t now = nowMs();
+    if (static_cast<int32_t>(deadline - now) <= 0) return false;
+    const uint32_t slice = (deadline - now) < 100 ? (deadline - now) : 100;
+    xSemaphoreTake(inboxReady, pdMS_TO_TICKS(slice));
+  }
+  return false;
+}
+
+int bleSyncLink::exchange(const char* method, const std::string& path, const std::string& body,
+                          std::string& response) {
+  response.clear();
+  if (!ready()) return LINK_FAILED;
+  const uint32_t id = ++nextRequestId;
+  std::string message;
+  {
+    JsonDocument doc;
+    doc["t"] = "req";
+    doc["id"] = id;
+    doc["m"] = method;
+    doc["p"] = path;
+    if (!body.empty()) doc["b"] = serialized(body);
+    serializeJson(doc, message);
+  }
+  if (message.size() > MAX_MESSAGE || !send(message)) return LINK_FAILED;
+
+  const uint32_t deadline = nowMs() + RESPONSE_TIMEOUT_MS;
+  std::string in;
+  while (receive(in, deadline)) {
+    JsonDocument doc;
+    if (deserializeJson(doc, in) != DeserializationError::Ok) continue;
+    if (doc["t"] == "hello") {  // a phone that reconnected mid-request greets again
+      handleUnsolicited(in);
+      continue;
+    }
+    if (doc["t"] != "res" || doc["id"].as<uint32_t>() != id) continue;
+    const int status = doc["s"] | LINK_FAILED;
+    const JsonVariantConst result = doc["b"];
+    if (!result.isNull()) serializeJson(result, response);
+    LOG_DBG("BLESYNC", "%s %s -> %d (%u bytes)", method, path.c_str(), status, (unsigned)response.size());
+    return status;
+  }
+  LOG_ERR("BLESYNC", "%s %s: no answer from the phone", method, path.c_str());
+  return LINK_FAILED;
+}
+
+void bleSyncLink::close() {
+  if (!linkOpen) return;
+  if (server) server->advertiseOnDisconnect(false);
+  NimBLEDevice::getAdvertising()->stop();
+  if (connected.load() && helloDone.load()) {
+    send("{\"t\":\"bye\"}");
+    vTaskDelay(pdMS_TO_TICKS(150));  // let the last notification leave before the link drops
+  }
+  if (connected.load() && server) {
+    server->disconnect(connHandle.load());
+    for (int i = 0; i < 50 && connected.load(); ++i) vTaskDelay(pdMS_TO_TICKS(10));
+  }
+  NimBLEDevice::deinit(true);
+  resetState();
+  linkOpen = false;
+  LOG_INF("BLESYNC", "Closed");
+}
+
+#else  // CROSSPOINT_BLE_SYNC
+
+bool bleSyncLink::compiledIn() { return false; }
+bool bleSyncLink::open() { return false; }
+bool bleSyncLink::isOpen() { return false; }
+bool bleSyncLink::ready() { return false; }
+bool bleSyncLink::waitReady(uint32_t) { return false; }
+int bleSyncLink::exchange(const char*, const std::string&, const std::string&, std::string& response) {
+  response.clear();
+  return -1;
+}
+void bleSyncLink::close() {}
+
+#endif  // CROSSPOINT_BLE_SYNC

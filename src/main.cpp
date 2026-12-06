@@ -58,6 +58,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "platform/UsbSerialJtagHandoff.h"
+#include "sync/BleSyncLink.h"
 #include "sync/SyncEngine.h"
 #include "util/ButtonNavigator.h"
 #include "util/PluginEvents.h"
@@ -364,6 +365,9 @@ static bool loadSleepFrameBuffer() {
 
 // Set while a sleep is in progress once its WiFi join has failed.
 static bool sleepJoinFailed = false;
+// How long Sync On Sleep advertises for the phone. A phone in its background scan usually finds the
+// reader within a few seconds; the sleep screen is already up, so nobody waits on it.
+constexpr unsigned long SLEEP_PHONE_WAIT_MS = 20000;
 
 // The saved networks to try at sleep, best first, at most two. One saved
 // network is tried directly. With several, a scan finds which are in range:
@@ -507,12 +511,43 @@ static void deliverSleepPluginEvents(const bool allowNetwork) {
   if (joinWifiForSleep(true)) pluginevents::drain(&renderer, 4, SLEEP_DRAIN_LIMITS);
 }
 
+// Sync On Sleep over Bluetooth: advertise for the phone (CrossPoint Relay) and let it relay the
+// progress calls. Cheaper than a WiFi join, so it runs down to 10% battery.
+static void syncBookOnSleepViaPhone() {
+  uint16_t battery = 0;
+  if (powerManager.readBatteryPercentage(battery) && battery < 10) {
+    LOG_INF("SLP", "Bluetooth sync on sleep skipped: battery %u%%", battery);
+    return;
+  }
+  {
+    RenderLock lock;
+    GfxRenderer::FrameBufferLoan loan(renderer);
+    if (!syncEngine::prepareSleepSync()) return;
+  }
+  if (!bleSyncLink::open()) {
+    LOG_ERR("SLP", "Bluetooth sync on sleep: radio did not start");
+    return;
+  }
+  if (bleSyncLink::waitReady(SLEEP_PHONE_WAIT_MS)) {
+    KOReaderSyncClient::setRelay(&bleSyncLink::exchange);
+    syncEngine::syncOnSleep();
+    KOReaderSyncClient::setRelay(nullptr);
+  } else {
+    LOG_INF("SLP", "Bluetooth sync on sleep: phone did not connect within %lu ms", SLEEP_PHONE_WAIT_MS);
+  }
+  bleSyncLink::close();
+}
+
 // Sync On Sleep: syncs the book the reader was showing. Runs after the sleep
 // screen is up, so the reader's memory is free and nothing is drawn afterwards.
 static void syncBookOnSleep(const bool allowNetwork) {
   if (!syncEngine::sleepSyncPending()) return;
   if (!allowNetwork) {
     LOG_INF("SLP", "Sync on sleep skipped: network not allowed");
+    return;
+  }
+  if (KOREADER_STORE.usesBluetooth()) {
+    syncBookOnSleepViaPhone();
     return;
   }
 #if FREEINK_DEVICE_PICCO

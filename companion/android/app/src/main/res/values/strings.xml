@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CrossPoint Relay</string>
+    <string name="channel_session">Sync sessions</string>
+    <string name="syncing_with_reader">Syncing with your reader</string>
+</resources>

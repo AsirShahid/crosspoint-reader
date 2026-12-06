@@ -12,6 +12,7 @@
 // clang-format on
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -19,7 +20,14 @@
 #include "FirmwareFlasher.h"
 
 namespace {
-constexpr char latestReleaseUrl[] = "https://api.github.com/repos/crosspoint-reader/crosspoint-reader/releases/latest";
+// This fork publishes its own builds (Bluetooth progress sync); upstream releases lack it.
+constexpr char latestReleaseUrl[] = "https://api.github.com/repos/AsirShahid/crosspoint-reader/releases/latest";
+
+// The n of a fork version "<major>.<minor>.<patch>-ble.<n>"; 0 for an upstream version.
+int forkBuildNumber(const char* version) {
+  const char* marker = strstr(version, "-ble.");
+  return marker ? atoi(marker + 5) : 0;
+}
 }  // namespace
 
 OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
@@ -125,6 +133,11 @@ bool OtaUpdater::isUpdateNewer() const {
   if (latestPatch != currentPatch) return latestPatch > currentPatch;
 
   // If we reach here, it means all segments are equal.
+  // Fork builds of the same upstream version are ordered by their -ble.<n> number.
+  const int latestFork = forkBuildNumber(latestVersion.c_str());
+  const int currentFork = forkBuildNumber(currentVersion);
+  if (latestFork != currentFork) return latestFork > currentFork;
+
   // One final check, if we're on an RC build (contains "-rc"), we should consider the latest version as newer even if
   // the segments are equal, since RC builds are pre-release versions.
   if (strstr(currentVersion, "-rc") != nullptr) {

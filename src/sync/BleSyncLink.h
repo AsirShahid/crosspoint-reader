@@ -1,0 +1,43 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+// Reading-progress sync through a phone over Bluetooth LE (the CrossPoint Relay app in
+// companion/android).
+//
+// The reader is a GATT server that advertises only while a sync waits for the phone. The phone
+// holds the sync-server login and performs the two KOSync progress calls for the reader, so the
+// reader sends no credentials. Protocol: docs/ble-sync.md.
+//
+// Built only where CROSSPOINT_BLE_SYNC is set (the X4 Pro profiles). Elsewhere every call is a
+// stub that reports the link as unavailable.
+//
+// All calls run on the main loop (or the sleep path); the NimBLE host task only fills the
+// receive buffer.
+namespace bleSyncLink {
+
+bool compiledIn();
+
+// Starts the GATT server and advertising. Stops the page turner's radio first: it owns the
+// stack otherwise. False: Bluetooth could not start.
+bool open();
+
+// True while open() succeeded and close() has not run.
+bool isOpen();
+
+// A phone connected, subscribed and said hello. Polls the receive side.
+bool ready();
+
+// Waits for ready() up to timeoutMs. False on timeout or when the link is not open.
+bool waitReady(uint32_t timeoutMs);
+
+// One request relayed by the phone to the sync server. Returns the HTTP status the phone got
+// (>0), 0 when the phone could not reach the server, or a negative value when the link failed.
+// response receives the server's JSON body (empty when there was none).
+int exchange(const char* method, const std::string& path, const std::string& body, std::string& response);
+
+// Tells the phone the session is over, disconnects and shuts the stack down.
+void close();
+
+}  // namespace bleSyncLink

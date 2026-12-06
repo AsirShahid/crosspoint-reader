@@ -24,6 +24,13 @@ enum class KOReaderSyncBehavior : uint8_t {
   SMART = 1,           // Auto-resolve simple cases using furthest progress.
 };
 
+// How progress reaches the sync server. BLUETOOTH hands the two KOSync progress calls to a paired
+// phone (CrossPoint Relay), which holds the login; it exists only in CROSSPOINT_BLE_SYNC builds.
+enum class KOReaderSyncTransport : uint8_t {
+  WIFI = 0,
+  BLUETOOTH = 1,
+};
+
 // Protocol family/capability profile selected for the configured sync server.
 enum class KOReaderServerType : uint8_t {
   CROSSPOINT = 0,  // CrossPoint protocol extensions, including rich position.
@@ -47,6 +54,8 @@ class KOReaderCredentialStore : public PersistableStore<KOReaderCredentialStore>
   bool sendMetadata = true;                                         // Send document metadata with progress sync
   bool syncClippings = false;                                       // Opt-in crosspoint-sync extension
   bool syncOnSleep = false;                                         // Sync the open book when the device sleeps
+  bool syncOnOpen = false;                                          // Sync when a book opens (Bluetooth only)
+  KOReaderSyncTransport syncTransport = KOReaderSyncTransport::WIFI;
   KOReaderSyncBehavior syncBehavior = KOReaderSyncBehavior::SMART;
   KOReaderServerType serverType = KOReaderServerType::CROSSPOINT;
 
@@ -107,6 +116,22 @@ class KOReaderCredentialStore : public PersistableStore<KOReaderCredentialStore>
 
   void setSyncOnSleep(bool enabled) { syncOnSleep = enabled; }
   bool getSyncOnSleep() const { return syncOnSleep; }
+
+  void setSyncOnOpen(bool enabled) { syncOnOpen = enabled; }
+  bool getSyncOnOpen() const { return syncOnOpen; }
+
+  void setSyncTransport(KOReaderSyncTransport transport) { syncTransport = transport; }
+  KOReaderSyncTransport getSyncTransport() const { return syncTransport; }
+  // True when progress goes through the phone. Always false in builds without Bluetooth sync.
+  bool usesBluetooth() const {
+#if CROSSPOINT_BLE_SYNC
+    return syncTransport == KOReaderSyncTransport::BLUETOOTH;
+#else
+    return false;
+#endif
+  }
+  // Progress can be synced: the phone holds the login over Bluetooth, WiFi needs it here.
+  bool canSyncProgress() const { return usesBluetooth() || hasCredentials(); }
 
   // Sync behavior
   void setSyncBehavior(KOReaderSyncBehavior behavior);

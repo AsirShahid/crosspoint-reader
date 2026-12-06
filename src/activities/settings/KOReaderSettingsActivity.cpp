@@ -17,21 +17,34 @@
 namespace fui = freeink::ui;
 
 namespace {
-constexpr int IDX_USERNAME = 0;
-constexpr int IDX_PASSWORD = 1;
-constexpr int IDX_SERVER_URL = 2;
-constexpr int IDX_SERVER_TYPE = 3;
-constexpr int IDX_CUSTOM_HEADER_1 = 4;
-constexpr int IDX_CUSTOM_HEADER_2 = 5;
-constexpr int IDX_MATCH_METHOD = 6;
-constexpr int IDX_SEND_METADATA = 7;
-constexpr int IDX_SYNC_BEHAVIOR = 8;
-constexpr int IDX_SYNC_CLIPPINGS = 9;
-constexpr int IDX_SYNC_ON_SLEEP = 10;
-constexpr int IDX_SIGN_UP = 11;
-constexpr int IDX_AUTHENTICATE = 12;
+#if CROSSPOINT_BLE_SYNC
+constexpr int BT_ROWS = 2;
+#else
+constexpr int BT_ROWS = 0;
+#endif
+// Valid only when BT_ROWS is 2.
+constexpr int IDX_SYNC_TRANSPORT = 0;
+constexpr int IDX_SYNC_ON_OPEN = 1;
+constexpr int IDX_USERNAME = BT_ROWS + 0;
+constexpr int IDX_PASSWORD = BT_ROWS + 1;
+constexpr int IDX_SERVER_URL = BT_ROWS + 2;
+constexpr int IDX_SERVER_TYPE = BT_ROWS + 3;
+constexpr int IDX_CUSTOM_HEADER_1 = BT_ROWS + 4;
+constexpr int IDX_CUSTOM_HEADER_2 = BT_ROWS + 5;
+constexpr int IDX_MATCH_METHOD = BT_ROWS + 6;
+constexpr int IDX_SEND_METADATA = BT_ROWS + 7;
+constexpr int IDX_SYNC_BEHAVIOR = BT_ROWS + 8;
+constexpr int IDX_SYNC_CLIPPINGS = BT_ROWS + 9;
+constexpr int IDX_SYNC_ON_SLEEP = BT_ROWS + 10;
+constexpr int IDX_SIGN_UP = BT_ROWS + 11;
+constexpr int IDX_AUTHENTICATE = BT_ROWS + 12;
+
+bool isBluetoothRow(const int index, const int row) { return BT_ROWS > 0 && index == row; }
 
 constexpr StrId menuNames[KOReaderSettingsActivity::MENU_ITEMS] = {
+#if CROSSPOINT_BLE_SYNC
+    StrId::STR_SYNC_CONNECTION, StrId::STR_SYNC_ON_OPEN,
+#endif
     StrId::STR_USERNAME,        StrId::STR_PASSWORD,        StrId::STR_SYNC_SERVER_URL,   StrId::STR_SERVER_TYPE,
     StrId::STR_CUSTOM_HEADER_1, StrId::STR_CUSTOM_HEADER_2, StrId::STR_DOCUMENT_MATCHING, StrId::STR_SEND_METADATA,
     StrId::STR_SYNC_BEHAVIOR,   StrId::STR_SYNC_CLIPPINGS,  StrId::STR_SYNC_ON_SLEEP,     StrId::STR_SIGN_UP,
@@ -65,7 +78,17 @@ void KOReaderSettingsActivity::activateIndex(const int index) {
   // Activation opens a keyboard/sub-activity or repaints a new value; a
   // lingering flash would gray an unrelated row.
   app.clearTapFlash();
-  if (index == IDX_USERNAME) {
+  if (isBluetoothRow(index, IDX_SYNC_TRANSPORT)) {
+    KOREADER_STORE.setSyncTransport(KOREADER_STORE.getSyncTransport() == KOReaderSyncTransport::BLUETOOTH
+                                        ? KOReaderSyncTransport::WIFI
+                                        : KOReaderSyncTransport::BLUETOOTH);
+    KOREADER_STORE.saveToFile();
+    requestUpdate();
+  } else if (isBluetoothRow(index, IDX_SYNC_ON_OPEN)) {
+    KOREADER_STORE.setSyncOnOpen(!KOREADER_STORE.getSyncOnOpen());
+    KOREADER_STORE.saveToFile();
+    requestUpdate();
+  } else if (index == IDX_USERNAME) {
     startActivityForResult(std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_KOREADER_USERNAME),
                                                                    KOREADER_STORE.getUsername(), 64, InputType::Text),
                            [this](const ActivityResult& result) {
@@ -174,7 +197,11 @@ void KOReaderSettingsActivity::buildScreen(UiScreen& screen) {
   // rowValues_ strings (no array growth) rather than building a new
   // items/values vector on every render.
   for (int i = 0; i < MENU_ITEMS; i++) {
-    if (i == IDX_USERNAME) {
+    if (isBluetoothRow(i, IDX_SYNC_TRANSPORT)) {
+      rowValues_[i] = KOREADER_STORE.usesBluetooth() ? tr(STR_SYNC_VIA_PHONE) : tr(STR_SYNC_VIA_WIFI);
+    } else if (isBluetoothRow(i, IDX_SYNC_ON_OPEN)) {
+      rowValues_[i] = KOREADER_STORE.usesBluetooth() ? "" : tr(STR_BLUETOOTH_ONLY);
+    } else if (i == IDX_USERNAME) {
       const auto username = KOREADER_STORE.getUsername();
       rowValues_[i] = username.empty() ? tr(STR_NOT_SET) : username;
     } else if (i == IDX_PASSWORD) {
@@ -212,6 +239,9 @@ void KOReaderSettingsActivity::buildScreen(UiScreen& screen) {
   GUI.setCheckboxRow(rowItems_[IDX_SEND_METADATA], KOREADER_STORE.getSendMetadata());
   GUI.setCheckboxRow(rowItems_[IDX_SYNC_CLIPPINGS], KOREADER_STORE.getSyncClippings());
   GUI.setCheckboxRow(rowItems_[IDX_SYNC_ON_SLEEP], KOREADER_STORE.getSyncOnSleep());
+  if (BT_ROWS > 0 && KOREADER_STORE.usesBluetooth()) {
+    GUI.setCheckboxRow(rowItems_[IDX_SYNC_ON_OPEN], KOREADER_STORE.getSyncOnOpen());
+  }
 
   fui::ListProps props;
   props.items = rowItems_;

@@ -1,5 +1,10 @@
 # CrossPoint Reader
 
+> **Fork note (AsirShahid/crosspoint-reader, branch `ble-sync`):** upstream CrossPoint plus reading-progress
+> sync through a phone over Bluetooth LE for the X4 Pro, with an Android relay app in `companion/android`.
+> See [docs/ble-sync.md](docs/ble-sync.md). Releases here are `<upstream version>-ble.<n>` X4 Pro builds; the
+> reader's update check follows this fork. Everything else is upstream's, unchanged.
+
 [![Fund contributors](https://img.shields.io/badge/%F0%9F%91%91_Fund_contributors-royalty.dev-BB953A?style=for-the-badge&labelColor=1a1a1a)](https://app.royalty.dev/crosspoint-reader/crosspoint-reader)
 
 CrossPoint is open-source e-reader firmware - community-built, fully hackable, free forever. It's maintained by a growing community of developers and readers who believe your device should do what you want - not what a manufacturer decided for you.

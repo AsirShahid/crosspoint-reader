@@ -345,6 +345,25 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
         KOREADER_STORE.saveToFile();
       },
       "koSyncOnSleep", StrId::STR_KOREADER_SYNC));
+#if CROSSPOINT_BLE_SYNC
+  emit(SettingInfo::DynamicEnum(
+      StrId::STR_SYNC_CONNECTION, {StrId::STR_SYNC_VIA_WIFI, StrId::STR_SYNC_VIA_PHONE},
+      [] { return static_cast<uint8_t>(KOREADER_STORE.getSyncTransport()); },
+      [](uint8_t v) {
+        KOREADER_STORE.setSyncTransport(v != 0 ? KOReaderSyncTransport::BLUETOOTH : KOReaderSyncTransport::WIFI);
+        KOREADER_STORE.saveToFile();
+      },
+      "koSyncTransport", StrId::STR_KOREADER_SYNC));
+  emit(SettingInfo::DynamicEnum(
+      StrId::STR_SYNC_ON_OPEN, {StrId::STR_STATE_OFF, StrId::STR_STATE_ON},
+      [] { return static_cast<uint8_t>(KOREADER_STORE.getSyncOnOpen()); },
+      [](uint8_t v) {
+        if (KOREADER_STORE.getSyncOnOpen() == (v != 0)) return;
+        KOREADER_STORE.setSyncOnOpen(v != 0);
+        KOREADER_STORE.saveToFile();
+      },
+      "koSyncOnOpen", StrId::STR_KOREADER_SYNC));
+#endif
   // --- Status Bar Settings (web-only, uses StatusBarSettingsActivity) ---
   emit(SettingInfo::Toggle(StrId::STR_CHAPTER_PAGE_COUNT, &CrossPointSettings::statusBarChapterPageCount,
                            "statusBarChapterPageCount", StrId::STR_CUSTOMISE_STATUS_BAR));
