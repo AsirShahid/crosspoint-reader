@@ -255,72 +255,73 @@ void BookSyncActivity::scanPresent() {
 }
 
 void BookSyncActivity::startNextDownload() {
-  if (cancelRequested || queueIndex >= queue.size()) {
-    finishSync();
-    return;
-  }
-  const auto& item = queue[queueIndex];
-  const std::string& dest = item.destPath;
+  // A loop, not recursion: the library can hold hundreds of books and each
+  // frame would sit on the small main-task stack while its download runs.
+  while (!cancelRequested && queueIndex < queue.size()) {
+    const auto& item = queue[queueIndex];
+    const std::string& dest = item.destPath;
 
-  // Create the destination folder(s): a manifest path may be nested, and the
-  // download cannot create parents itself.
-  const size_t slash = dest.find_last_of('/');
-  if (slash != std::string::npos && slash > 0) {
-    const std::string dir = dest.substr(0, slash);
-    if (!Storage.exists(dir.c_str()) && !Storage.mkdir(dir.c_str())) {
-      LOG_ERR(TAG, "mkdir failed: %s", dir.c_str());
+    // Create the destination folder(s): a manifest path may be nested, and the
+    // download cannot create parents itself.
+    const size_t slash = dest.find_last_of('/');
+    if (slash != std::string::npos && slash > 0) {
+      const std::string dir = dest.substr(0, slash);
+      if (!Storage.exists(dir.c_str()) && !Storage.mkdir(dir.c_str())) {
+        LOG_ERR(TAG, "mkdir failed: %s", dir.c_str());
+        failed++;
+        queueIndex++;
+        continue;
+      }
+    }
+
+    statusMessage = item.book->title.empty() ? item.book->path : item.book->title;
+    requestUpdate(true);
+
+    bool delivered = false;
+    if (viaPhone) {
+      // The phone fetches the book and streams it; the manifest's url is server-relative, and the
+      // phone only relays /inbox/*, which is exactly where /inbox/book/<id> lives.
+      const std::string path = item.book->url.empty() ? "/inbox/" + item.book->id : item.book->url;
+      const int status = bleSyncLink::fetchToFile(
+          path, dest, [this](size_t done, size_t total) {
+            bytesDone = done;
+            bytesTotal = total;
+            if (mappedInput.wasReleased(MappedInputManager::Button::Back)) cancelRequested = true;
+            requestUpdate();
+          });
+      delivered = status >= 200 && status < 300;
+      if (!delivered) LOG_ERR(TAG, "Bluetooth book transfer failed (%d): %s", status, path.c_str());
+    } else {
+      const std::string url =
+          item.book->url.empty() ? UrlUtils::buildUrl(manifestUrl, item.book->path) : item.book->url;
+      const auto result = HttpDownloader::downloadToFile(
+          url, dest,
+          [this](size_t done, size_t total) {
+            bytesDone = done;
+            bytesTotal = total;
+            // Cancel is polled by the caller loop; the transfer checks this flag.
+            if (mappedInput.wasReleased(MappedInputManager::Button::Back)) cancelRequested = true;
+            requestUpdate();
+          },
+          &cancelRequested, KOREADER_STORE.getUsername(), KOREADER_STORE.getPassword());
+      if (result == HttpDownloader::ABORTED) cancelRequested = true;
+      delivered = result == HttpDownloader::OK;
+      if (!delivered && result != HttpDownloader::ABORTED) {
+        LOG_ERR(TAG, "Download failed (%d): %s", static_cast<int>(result), url.c_str());
+        Storage.remove(dest.c_str());
+      }
+    }
+
+    if (delivered) {
+      downloaded++;
+      library::markLibraryIndexDirty();
+    } else if (!cancelRequested) {
       failed++;
-      queueIndex++;
-      startNextDownload();
-      return;
     }
+    queueIndex++;
+    if (cancelRequested) break;
   }
-
-  statusMessage = item.book->title.empty() ? item.book->path : item.book->title;
-  requestUpdate(true);
-
-  bool delivered = false;
-  if (viaPhone) {
-    // The phone fetches the book and streams it; the manifest's url is server-relative, and the
-    // phone only relays /inbox/*, which is exactly where /inbox/book/<id> lives.
-    const std::string path = item.book->url.empty() ? "/inbox/" + item.book->id : item.book->url;
-    const int status = bleSyncLink::fetchToFile(
-        path, dest, [this](size_t done, size_t total) {
-          bytesDone = done;
-          bytesTotal = total;
-          if (mappedInput.wasReleased(MappedInputManager::Button::Back)) cancelRequested = true;
-          requestUpdate();
-        });
-    delivered = status >= 200 && status < 300;
-    if (!delivered) LOG_ERR(TAG, "Bluetooth book transfer failed (%d): %s", status, path.c_str());
-  } else {
-    const std::string url = item.book->url.empty() ? UrlUtils::buildUrl(manifestUrl, item.book->path) : item.book->url;
-    const auto result = HttpDownloader::downloadToFile(
-        url, dest,
-        [this](size_t done, size_t total) {
-          bytesDone = done;
-          bytesTotal = total;
-          // Cancel is polled by the caller loop; the transfer checks this flag.
-          if (mappedInput.wasReleased(MappedInputManager::Button::Back)) cancelRequested = true;
-          requestUpdate();
-        },
-        &cancelRequested, KOREADER_STORE.getUsername(), KOREADER_STORE.getPassword());
-    if (result == HttpDownloader::ABORTED) cancelRequested = true;
-    delivered = result == HttpDownloader::OK;
-    if (!delivered && result != HttpDownloader::ABORTED) {
-      LOG_ERR(TAG, "Download failed (%d): %s", static_cast<int>(result), url.c_str());
-      Storage.remove(dest.c_str());
-    }
-  }
-
-  if (delivered) {
-    downloaded++;
-    library::markLibraryIndexDirty();
-  } else if (!cancelRequested) {
-    failed++;
-  }
-  queueIndex++;
-  startNextDownload();
+  finishSync();
 }
 
 void BookSyncActivity::finishSync() {
