@@ -105,7 +105,7 @@ void syncEngine::noteSyncedBook(const std::string& bookPath) {
 }
 
 bool syncEngine::claimSyncOnOpen(const std::string& bookPath) {
-  if (!KOREADER_STORE.usesBluetooth() || !KOREADER_STORE.getSyncOnOpen()) return false;
+  if (!KOREADER_STORE.canSyncProgress() || !KOREADER_STORE.getSyncOnOpen()) return false;
   if (bookPath == lastSyncedBook && lastSyncedAt != 0 && millis() - lastSyncedAt < SYNC_ON_OPEN_QUIET_MS) return false;
   noteSyncedBook(bookPath);
   return true;

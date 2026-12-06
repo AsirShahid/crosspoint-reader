@@ -45,8 +45,9 @@ KOReaderSyncClient::Error push(const KOReaderProgress& progress);
 KOReaderProgress localProgress(const std::string& documentHash, const std::string& bookPath, Epub* epub,
                                const CrossPointPosition& position, const SavedProgressPosition& saved);
 
-// Sync On Book Open (Bluetooth only). True when the book just opened should sync now: the
-// setting is on and no sync returned to this book in the last two minutes. Claiming records it.
+// Sync On Book Open. True when the book just opened should sync now: the setting is on, a sync is
+// configured, and no sync returned to this book in the last two minutes. Claiming records it. The
+// caller picks the transport (Bluetooth when configured, otherwise WiFi), as for a manual sync.
 bool claimSyncOnOpen(const std::string& bookPath);
 // A sync is returning to this book.
 void noteSyncedBook(const std::string& bookPath);

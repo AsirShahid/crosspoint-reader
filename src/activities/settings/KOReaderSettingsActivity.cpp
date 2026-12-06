@@ -200,7 +200,7 @@ void KOReaderSettingsActivity::buildScreen(UiScreen& screen) {
     if (isBluetoothRow(i, IDX_SYNC_TRANSPORT)) {
       rowValues_[i] = KOREADER_STORE.usesBluetooth() ? tr(STR_SYNC_VIA_PHONE) : tr(STR_SYNC_VIA_WIFI);
     } else if (isBluetoothRow(i, IDX_SYNC_ON_OPEN)) {
-      rowValues_[i] = KOREADER_STORE.usesBluetooth() ? "" : tr(STR_BLUETOOTH_ONLY);
+      rowValues_[i] = "";
     } else if (i == IDX_USERNAME) {
       const auto username = KOREADER_STORE.getUsername();
       rowValues_[i] = username.empty() ? tr(STR_NOT_SET) : username;
@@ -239,7 +239,7 @@ void KOReaderSettingsActivity::buildScreen(UiScreen& screen) {
   GUI.setCheckboxRow(rowItems_[IDX_SEND_METADATA], KOREADER_STORE.getSendMetadata());
   GUI.setCheckboxRow(rowItems_[IDX_SYNC_CLIPPINGS], KOREADER_STORE.getSyncClippings());
   GUI.setCheckboxRow(rowItems_[IDX_SYNC_ON_SLEEP], KOREADER_STORE.getSyncOnSleep());
-  if (BT_ROWS > 0 && KOREADER_STORE.usesBluetooth()) {
+  if (BT_ROWS > 0) {
     GUI.setCheckboxRow(rowItems_[IDX_SYNC_ON_OPEN], KOREADER_STORE.getSyncOnOpen());
   }
 
