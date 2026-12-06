@@ -1,0 +1,81 @@
+#pragma once
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+#include "activities/Activity.h"
+#include "util/BookSyncManifest.h"
+
+/**
+ * On-demand book delivery: fetch the server's manifest, compare it with what is already on the SD
+ * card, and download every missing book in one WiFi session with a progress screen.
+ *
+ * This is the "sync my library" flow the sleep-time plugin download cannot be: it runs while the
+ * reader is awake and online, so it is not bound to the sleep drain's four-request budget, its
+ * per-request window, or its 1 MiB default ceiling. One sync brings the whole library up to date.
+ *
+ * The manifest URL lives with the sync connection settings (CrossPoint Sync server URL + "/manifest"
+ * by default), so it needs no separate setup for the common case.
+ */
+class BookSyncActivity final : public Activity {
+ public:
+  explicit BookSyncActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
+  ~BookSyncActivity() override;
+
+  void onEnter() override;
+  void onExit() override;
+  void loop() override;
+  void render(RenderLock&&) override;
+  bool preventAutoSleep() override { return state != State::DONE && state != State::FAILED; }
+
+ private:
+  enum class State {
+    CHECK_WIFI,
+    WIFI_SELECTION,
+    WAITING_PHONE,  // Bluetooth: CrossPoint Relay has not said hello yet
+    FETCHING_MANIFEST,
+    READY,  // summary shown, nothing to do
+    DOWNLOADING,
+    DONE,
+    FAILED,
+  };
+
+  State state = State::CHECK_WIFI;
+  std::string statusMessage;
+  std::string errorMessage;
+
+  // True when sync is configured to go through the phone instead of WiFi.
+  bool viaPhone = false;
+  bool bluetoothActive = false;
+
+  std::string manifestUrl;
+  booksync::Manifest manifest;
+  // Manifest paths already present on the SD card, normalised like the manifest.
+  std::vector<std::string> presentPaths;
+  std::vector<booksync::PendingBook> queue;
+
+  size_t queueIndex = 0;
+  size_t downloaded = 0;
+  size_t failed = 0;
+  size_t bytesDone = 0;
+  size_t bytesTotal = 0;
+  bool cancelRequested = false;
+  unsigned long phoneDeadline = 0;
+  static constexpr unsigned long PHONE_WAIT_MS = 45000;
+
+  void beginSync();
+  void connectWifi();
+  void onWifiResult(bool connected);
+  // Starts the phone transport and waits for CrossPoint Relay, like the progress sync does.
+  void connectPhone();
+  void fetchManifest();
+  // Walks `root` and fills presentPaths with normalised relative paths.
+  void scanPresent();
+  void startNextDownload();
+  void finishSync();
+
+  static std::string resolveManifestUrl();
+  // The SD folder the manifest's relative paths hang from ("/" when unset).
+  static std::string syncRoot();
+};
