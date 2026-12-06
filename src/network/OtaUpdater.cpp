@@ -23,10 +23,26 @@ namespace {
 // This fork publishes its own builds (Bluetooth progress sync); upstream releases lack it.
 constexpr char latestReleaseUrl[] = "https://api.github.com/repos/AsirShahid/crosspoint-reader/releases/latest";
 
-// The n of a fork version "<major>.<minor>.<patch>-ble.<n>"; 0 for an upstream version.
-int forkBuildNumber(const char* version) {
-  const char* marker = strstr(version, "-ble.");
-  return marker ? atoi(marker + 5) : 0;
+// A parsed version. Only the three numeric segments are ordered by number, as before; the suffix
+// is compared separately so a pre-release cannot outrank the release it precedes.
+struct ParsedVersion {
+  int major = 0;
+  int minor = 0;
+  int patch = 0;
+  int fork = 0;    // -ble.<n>
+  bool rc = false; // -rc anywhere in the suffix
+};
+
+ParsedVersion parseVersion(const char* version) {
+  ParsedVersion out;
+  int consumed = 0;
+  // An unparsable version keeps the 0.0.0 defaults, matching the old sscanf behaviour.
+  if (sscanf(version, "%d.%d.%d%n", &out.major, &out.minor, &out.patch, &consumed) != 3) return out;
+  const char* suffix = version + consumed;
+  const char* forkMarker = strstr(suffix, "-ble.");
+  if (forkMarker) out.fork = atoi(forkMarker + 5);
+  out.rc = strstr(suffix, "-rc") != nullptr;
+  return out;
 }
 }  // namespace
 
@@ -104,45 +120,20 @@ bool OtaUpdater::isUpdateNewer() const {
     return false;
   }
 
-  int currentMajor, currentMinor, currentPatch;
-  int latestMajor, latestMinor, latestPatch;
+  const ParsedVersion latest = parseVersion(latestVersion.c_str());
+  const ParsedVersion current = parseVersion(CROSSPOINT_VERSION);
 
-  const auto currentVersion = CROSSPOINT_VERSION;
+  if (latest.major != current.major) return latest.major > current.major;
+  if (latest.minor != current.minor) return latest.minor > current.minor;
+  if (latest.patch != current.patch) return latest.patch > current.patch;
 
-  // semantic version check (only match on 3 segments)
-  sscanf(latestVersion.c_str(), "%d.%d.%d", &latestMajor, &latestMinor, &latestPatch);
-  sscanf(currentVersion, "%d.%d.%d", &currentMajor, &currentMinor, &currentPatch);
+  // Same upstream version: fork builds are ordered by their -ble.<n> number.
+  if (latest.fork != current.fork) return latest.fork > current.fork;
 
-  /*
-   * Compare major versions.
-   * If they differ, return true if latest major version greater than current major version
-   * otherwise return false.
-   */
-  if (latestMajor != currentMajor) return latestMajor > currentMajor;
-
-  /*
-   * Compare minor versions.
-   * If they differ, return true if latest minor version greater than current minor version
-   * otherwise return false.
-   */
-  if (latestMinor != currentMinor) return latestMinor > currentMinor;
-
-  /*
-   * Check patch versions.
-   */
-  if (latestPatch != currentPatch) return latestPatch > currentPatch;
-
-  // If we reach here, it means all segments are equal.
-  // Fork builds of the same upstream version are ordered by their -ble.<n> number.
-  const int latestFork = forkBuildNumber(latestVersion.c_str());
-  const int currentFork = forkBuildNumber(currentVersion);
-  if (latestFork != currentFork) return latestFork > currentFork;
-
-  // One final check, if we're on an RC build (contains "-rc"), we should consider the latest version as newer even if
-  // the segments are equal, since RC builds are pre-release versions.
-  if (strstr(currentVersion, "-rc") != nullptr) {
-    return true;
-  }
+  // An RC of the same build number is older than the final build it precedes. Without this a
+  // "-ble.2-rc" on the card would look newer than a released "-ble.2" and never be replaced by
+  // the fixed build the user is actually waiting for.
+  if (latest.rc != current.rc) return current.rc;
 
   return false;
 }
