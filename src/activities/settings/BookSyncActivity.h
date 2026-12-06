@@ -28,6 +28,8 @@ class BookSyncActivity final : public Activity {
   void loop() override;
   void render(RenderLock&&) override;
   bool preventAutoSleep() override { return state != State::DONE && state != State::FAILED; }
+  // The phone handshake is polled from loop(); the default loop delay would stretch it out.
+  bool skipLoopDelay() override { return bluetoothActive && state == State::WAITING_PHONE; }
 
  private:
   enum class State {
