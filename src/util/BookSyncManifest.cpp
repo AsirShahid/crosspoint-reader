@@ -1,0 +1,120 @@
+#include "BookSyncManifest.h"
+
+#include <ArduinoJson.h>
+
+namespace booksync {
+
+namespace {
+
+// Splits on '/', dropping empty and "." segments, rejecting ".." that would climb out.
+bool normalizeInto(std::string_view path, std::string& out) {
+  out.clear();
+  size_t i = 0;
+  bool wroteAny = false;
+  while (i <= path.size()) {
+    size_t start = i;
+    while (i < path.size() && path[i] != '/') i++;
+    const std::string_view seg = path.substr(start, i - start);
+    if (seg.empty() || seg == ".") {
+      // skip
+    } else if (seg == "..") {
+      return false;
+    } else {
+      if (wroteAny) out += '/';
+      out += seg;
+      wroteAny = true;
+    }
+    i++;  // step over '/'
+  }
+  return wroteAny;
+}
+
+}  // namespace
+
+bool normalizeBookPath(std::string_view path, std::string& out) {
+  if (path.size() > 512) return false;
+  if (!normalizeInto(path, out)) return false;
+  // A book path is a file, never a directory marker.
+  return !out.empty() && out.back() != '/';
+}
+
+ParseError parseManifest(std::string_view json, Manifest& out) {
+  out = Manifest{};
+  JsonDocument doc;
+  const auto err = deserializeJson(doc, json.data(), json.size());
+  if (err != DeserializationError::Ok) return ParseError::NotJson;
+
+  if (!doc.is<JsonObjectConst>()) return ParseError::NotJson;
+  JsonObjectConst root = doc.as<JsonObjectConst>();
+
+  // Version is required: it is the only thing that lets a future firmware change the shape.
+  const int version = root["v"] | 0;
+  if (version != 1) return version == 0 ? ParseError::NotJson : ParseError::BadVersion;
+  out.version = version;
+
+  JsonArrayConst books = root["books"].as<JsonArrayConst>();
+  if (books.isNull()) return ParseError::NotJson;
+  if (books.size() > MAX_MANIFEST_BOOKS) return ParseError::TooLarge;
+
+  out.books.reserve(books.size());
+  for (JsonObjectConst b : books) {
+    ManifestBook book;
+    book.id = b["id"] | "";
+    const std::string rawPath = b["path"] | "";
+    if (book.id.empty() || rawPath.empty()) continue;  // unusable entry, skip it
+    if (!normalizeBookPath(rawPath, book.path)) continue;
+    book.title = b["title"] | "";
+    book.author = b["author"] | "";
+    book.url = b["url"] | "";
+    const long long bytes = b["bytes"] | 0LL;
+    book.bytes = bytes > 0 ? static_cast<size_t>(bytes) : 0;
+    out.books.push_back(std::move(book));
+  }
+  return ParseError::Ok;
+}
+
+std::vector<PendingBook> pendingBooks(const Manifest& manifest, const std::vector<std::string>& present,
+                                      const std::string& root, const bool force, const size_t maxBooks) {
+  std::vector<PendingBook> pending;
+  pending.reserve(manifest.books.size());
+  for (const auto& book : manifest.books) {
+    if (!force) {
+      bool found = false;
+      for (const auto& p : present) {
+        if (p == book.path) {
+          found = true;
+          break;
+        }
+      }
+      if (found) continue;
+    }
+    std::string dest = root;
+    if (!dest.empty() && dest.back() != '/') dest += '/';
+    dest += book.path;
+    pending.push_back(PendingBook{&book, std::move(dest)});
+    if (maxBooks != 0 && pending.size() >= maxBooks) break;
+  }
+  return pending;
+}
+
+SyncSummary summarize(const Manifest& manifest, const std::vector<std::string>& present) {
+  SyncSummary s;
+  s.total = manifest.books.size();
+  for (const auto& book : manifest.books) {
+    bool found = false;
+    for (const auto& p : present) {
+      if (p == book.path) {
+        found = true;
+        break;
+      }
+    }
+    if (found) {
+      s.present++;
+    } else {
+      s.missing++;
+    }
+  }
+  return s;
+}
+
+}  // namespace booksync
