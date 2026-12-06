@@ -79,6 +79,11 @@ uint8_t subscriptionMask(const char* plugin);
 // (e.g. a fresh sleep image) instead of in the next online session.
 bool wantsConnectAny();
 
+// The longest per-request window (ms) declared by a queued, connect-opted
+// handler, or 0 when none asks for more than the shared default. The sleep path
+// extends its cooperative budget to cover this so a book download can finish.
+uint32_t requestedWindowMs();
+
 // Appends the event to each subscribing plugin's outbox. No-op without
 // subscribers. An outbox over the size cap is dropped wholesale first (the
 // newest events carry the current state; stale ones are worthless by then).

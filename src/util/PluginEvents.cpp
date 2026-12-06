@@ -8,6 +8,7 @@
 #include <esp_random.h>
 #include <time.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -36,6 +37,19 @@ constexpr size_t MAX_MANIFEST_SIZE = 8 * 1024;
 constexpr size_t MAX_EVENT_LINE = 512;
 // Event handler responses are acknowledgements, not content.
 constexpr size_t MAX_EVENT_RESPONSE = 8 * 1024;
+// Default download ceiling: typical for a sleep image (a 4-bit 800x480 BMP is
+// ~192KB) and the value every handler got before handlers could declare their
+// own. Books need more, so a handler may raise it, within MAX_EVENT_DOWNLOAD_LIMIT.
+constexpr size_t MAX_EVENT_DOWNLOAD = 1024 * 1024;
+// Hard ceiling for a handler-declared download size. A 16 MB allowance covers the
+// largest EPUB in the library (Wind and Truth, 44 MiB uncompressed) only as an
+// e-ink edition; larger files belong to an on-demand OPDS/catalog download, not
+// to a drain that runs with the sleep screen already up.
+constexpr size_t MAX_EVENT_DOWNLOAD_LIMIT = 16 * 1024 * 1024;
+// Hard ceiling for a handler-declared per-request window. Long enough for a few
+// MB over a normal link, short enough that a stalled server cannot hold the
+// radio open indefinitely.
+constexpr uint32_t MAX_EVENT_DOWNLOAD_MS = 60 * 1000;
 
 // Static subscription table: one slot per installed plugin that declares an
 // "events" section. Rebuilt by refreshSubscriptions(); sized for a full
@@ -262,6 +276,15 @@ struct DrainManifest {
     // "download" variant: the response streams to `dest` on SD (e.g. a fresh
     // sleep image) instead of being read as an acknowledgement.
     std::string dest;
+    // Per-handler download ceiling in bytes. Defaults to MAX_EVENT_DOWNLOAD, the
+    // sleep-image size the cap was written for. A book-delivery handler declares
+    // its own larger ceiling (`"download": {"max_bytes": ...}`), clamped to
+    // MAX_EVENT_DOWNLOAD_LIMIT so a manifest cannot ask for an unbounded transfer.
+    size_t maxBytes = MAX_EVENT_DOWNLOAD;
+    // Per-handler time window in ms this request alone may take. 0 keeps the
+    // shared drain budget as the only limit; the sleep path extends that budget
+    // to cover a declared window (see requestedWindowMs()).
+    uint32_t maxMs = 0;
     bool isDownload() const { return !dest.empty(); }
   };
   std::vector<Handler> handlers;
@@ -302,6 +325,18 @@ bool loadDrainManifest(const Subscriber& sub, DrainManifest& out) {
       pluginhttp::readRequest(dl, "GET", h.req);
       h.dest = dl["dest"] | "";
       if (h.dest.empty()) continue;  // a download without a destination is meaningless
+      // Declared ceilings, clamped: a manifest may ask for more than the
+      // sleep-image default but never for an unbounded transfer or window.
+      const long long maxBytes = dl["max_bytes"] | 0LL;
+      if (maxBytes > 0) {
+        const size_t requested = static_cast<size_t>(maxBytes);
+        h.maxBytes = std::min(requested, MAX_EVENT_DOWNLOAD_LIMIT);
+      }
+      const long long maxMs = dl["max_ms"] | 0LL;
+      if (maxMs > 0) {
+        const uint32_t requested = static_cast<uint32_t>(std::min<long long>(maxMs, MAX_EVENT_DOWNLOAD_MS));
+        h.maxMs = requested;
+      }
     } else {
       pluginhttp::readRequest(kv.value()["request"], "POST", h.req);
     }
@@ -383,8 +418,8 @@ bool deliverLine(const DrainManifest& mf, const std::string& lineText, std::stri
         LOG_ERR("PEVT", "unsafe download dest rejected: %s", dest.c_str());
         return 200;  // treat as delivered: retrying can never fix the manifest
       }
-      // Generous for images (a 4-bit 800x480 BMP is ~192KB), still bounded.
-      constexpr size_t MAX_EVENT_DOWNLOAD = 1024 * 1024;
+      // Generous for images (a 4-bit 800x480 BMP is ~192KB), still bounded; a
+      // book-delivery handler raises it via its own "max_bytes".
       // Stream to a sibling temp and swap it in only on a clean 2xx, so a
       // 404/500 error body can never replace an existing dest (e.g. /sleep.bmp).
       const std::string tmp = dest + ".part";
@@ -392,7 +427,7 @@ bool deliverLine(const DrainManifest& mf, const std::string& lineText, std::stri
       const int st = pluginhttp::requestToFile(
           nullptr, drainSubstituted(handler->req.url, tok, config, meta, vars, ts, id), handler->req.method,
           drainSubstituted(handler->req.body, tok, config, meta, vars, ts, id), headers, tmp.c_str(),
-          MAX_EVENT_DOWNLOAD, shouldAbort);
+          handler->maxBytes, shouldAbort);
       if (st >= 200 && st < 300) {
         // rename won't overwrite an existing file, so park the old dest as a
         // backup and restore it if the swap fails: a failed commit must not
@@ -457,6 +492,30 @@ bool deliverLine(const DrainManifest& mf, const std::string& lineText, std::stri
 }
 
 }  // namespace
+
+// The longest per-request window any queued, connect-opted handler declares. The
+// sleep path sizes its shared budget to cover this, so a handler that asks for
+// time actually gets it instead of being cancelled by the 15-second default.
+uint32_t requestedWindowMs() {
+  uint32_t longest = 0;
+  for (const auto& sub : subscribers) {
+    if (sub.name[0] == '\0' || sub.connectMask == 0) continue;
+    std::string raw;
+    if (!Storage.readFileToString("PEVT", outboxPath(sub), MAX_OUTBOX_BYTES + MAX_EVENT_LINE, raw)) continue;
+    bool hasQueued = false;
+    for (size_t i = 0; i < static_cast<size_t>(Event::COUNT) && !hasQueued; i++) {
+      if (!(sub.connectMask & eventBit(static_cast<Event>(i)))) continue;
+      char eventField[48];
+      snprintf(eventField, sizeof(eventField), "\"e\":\"%s\"", EVENT_NAMES[i]);
+      hasQueued = raw.find(eventField) != std::string::npos;
+    }
+    if (!hasQueued) continue;
+    DrainManifest mf;
+    if (!loadDrainManifest(sub, mf)) continue;
+    for (const auto& h : mf.handlers) longest = std::max(longest, h.maxMs);
+  }
+  return longest;
+}
 
 void drain(GfxRenderer* renderer, const size_t maxEvents, const DrainLimits limits) {
   size_t remainingEvents = maxEvents;

@@ -239,6 +239,63 @@ TEST(PluginDrainBudget, ElapsedTimeSurvivesMillisWrap) {
   EXPECT_EQ(Storage.files["/plugins/a/events.jsonl"], second);
 }
 
+// --- Declared per-handler download size and window -------------------------------------------
+
+const std::string bookDownload =
+    R"({"events":{"sleep.enter":{"download":{"url":"https://example.test/book.epub",)"
+    R"("dest":"/Inbox/book.epub","max_bytes":4096,"max_ms":30000}}}})";
+
+TEST(PluginHandlerBudget, DeclaredSizeLiftsTheOneMegabyteDefault) {
+  // A body over the 1 MiB default is refused when the handler declares nothing...
+  setup({"a"}, download, line);
+  SecureHttpClient::replies = {{200, std::string(1024 * 1024 + 16, 'x'), 1}};
+  pluginevents::drain(nullptr, 4);
+  EXPECT_FALSE(Storage.exists("/frame.dat"));
+  EXPECT_EQ(Storage.files["/plugins/a/events.jsonl"], line);
+
+  // ...and accepted when the handler declares room for it (max_bytes 4096).
+  setup({"a"}, bookDownload, line);
+  SecureHttpClient::replies = {{200, std::string(4000, 'x'), 1}};
+  pluginevents::drain(nullptr, 4);
+  EXPECT_EQ(Storage.files["/Inbox/book.epub"].size(), 4000u);
+  EXPECT_FALSE(Storage.exists("/plugins/a/events.jsonl"));
+}
+
+TEST(PluginHandlerBudget, DeclaredSizeStillRejectsAnOversizeBody) {
+  // max_bytes 4096: a body over it fails the way any over-cap download does and
+  // the event stays queued for the next drain.
+  setup({"a"}, bookDownload, line);
+  SecureHttpClient::replies = {{200, std::string(5000, 'x'), 1}};
+  pluginevents::drain(nullptr, 4);
+  EXPECT_FALSE(Storage.exists("/Inbox/book.epub"));
+  EXPECT_FALSE(Storage.exists("/Inbox/book.epub.part"));
+  EXPECT_EQ(Storage.files["/plugins/a/events.jsonl"], line);
+}
+
+TEST(PluginHandlerBudget, RequestedWindowIsReportedForQueuedWorkOnly) {
+  // A queued, connect-opted handler declares a window; the sleep path widens its
+  // shared budget to cover it.
+  setup({"a"}, bookDownload, line);
+  EXPECT_EQ(pluginevents::requestedWindowMs(), 30000u);
+
+  // Nothing queued: no window asked for, so the default budget stays.
+  setup({"a"}, bookDownload, "");
+  EXPECT_EQ(pluginevents::requestedWindowMs(), 0u);
+
+  // A handler that declares no window does not tighten or widen anything.
+  setup({"a"}, download, line);
+  EXPECT_EQ(pluginevents::requestedWindowMs(), 0u);
+}
+
+TEST(PluginHandlerBudget, DeclaredValuesAreClamped) {
+  const std::string huge =
+      R"({"events":{"sleep.enter":{"download":{"url":"https://example.test/b.epub",)"
+      R"("dest":"/b.epub","max_bytes":999999999,"max_ms":99999999}}}})";
+  setup({"a"}, huge, line);
+  // The window reported back is the clamped ceiling, not the manifest's number.
+  EXPECT_EQ(pluginevents::requestedWindowMs(), 60000u);
+}
+
 TEST(PluginHttpAbort, CancelBeforeSendStartsNoTransport) {
   setup({}, manifest, "");
   String response;

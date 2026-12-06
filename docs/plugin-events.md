@@ -147,14 +147,31 @@ One handler per event. A handler is either:
   response is an acknowledgement: any 2xx counts as delivered, the body is
   discarded (8KB cap).
 - **`download`** — `url`, `method` (default `GET`), `headers`, `dest`. The
-  response streams straight to `dest` on the SD card (1MB cap, never buffered
-  in RAM). `dest` must be an absolute path without `..`. The example above
-  fetches a fresh sleep image: the sleep-entry drain runs before the sleep
+  response streams straight to `dest` on the SD card (1MB cap by default, never
+  buffered in RAM). `dest` must be an absolute path without `..`. The example
+  above fetches a fresh sleep image: the sleep-entry drain runs before the sleep
   screen renders, and the CUSTOM sleep mode reads `/sleep.bmp` first, so the
   fetched image appears on that very sleep. Downloading a book file (`.epub`,
   `.txt`, `.md`, `.xtc`) also marks the Library index stale, so the book
   appears the next time the Library opens. Hidden files and folders don't
   mark it.
+
+  A handler that delivers books rather than a sleep image may declare two
+  extra fields on the same object:
+
+  - **`max_bytes`** — this handler's download ceiling, up to a hard 16 MiB. The
+    1 MiB default was sized for images and is too small for most EPUBs; a book
+    larger than the declared ceiling fails the same way as any other over-cap
+    download (partial file deleted, event stays queued).
+  - **`max_ms`** — this request's own time window, up to a hard 60 s. The sleep
+    path widens its shared cooperative budget to cover the longest declared
+    window among queued, connect-opted handlers, so a few-MB book can finish
+    instead of being cancelled by the 15-second default.
+
+  Both values are clamped by the firmware; a manifest cannot ask for an
+  unbounded transfer. A handler sized for bulk book delivery still competes for
+  the four-per-drain line budget, so one book (or a few) per sleep is the
+  practical rate.
 
 Optional per handler:
 
@@ -289,11 +306,11 @@ belongs on the service's server, keyed by the id in the sidecar.
 | Outbox size                    | 4KB per plugin, then dropped wholesale (newest events describe current state; stale ones are worthless by then) |
 | Event line                     | 512 bytes                      |
 | Request response               | 8KB (discarded)                |
-| Download                       | 1MB, streamed to SD            |
+| Download                       | 1MB default, per-handler `max_bytes` up to 16MB, streamed to SD |
 | Subscribed plugins             | 8                              |
 | Delivered lines per drain      | 4 (remaining lines stay queued) |
 | Sleep drain HTTP operations    | 4, including failed requests, auth mint and retry |
-| Sleep drain elapsed window     | 15 seconds, cooperative; DNS/TCP can exceed it |
+| Sleep drain elapsed window     | 15 seconds by default, widened to the longest queued handler's `max_ms` (up to 60 s); cooperative, DNS/TCP can exceed it |
 | Sidecar / config / token files | 2KB each                       |
 
 ## Worked example: hands-free progress sync

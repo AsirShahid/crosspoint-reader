@@ -461,6 +461,21 @@ static bool joinWifiForSleep(const bool showPopup) {
 
 constexpr pluginevents::DrainLimits SLEEP_DRAIN_LIMITS{4, 15000};
 
+// The sleep drain's limits for this sleep. The 15-second default covers the
+// sleep-image fetch it was written for; a plugin that delivers books declares a
+// longer per-request window ("max_ms") and gets the shared budget widened to
+// cover it, up to the same hard ceiling the manifest parser clamps to.
+static pluginevents::DrainLimits sleepDrainLimits() {
+  pluginevents::DrainLimits limits = SLEEP_DRAIN_LIMITS;
+  const uint32_t requested = pluginevents::requestedWindowMs();
+  if (requested > limits.maxElapsedMs) {
+    limits.maxElapsedMs = requested;
+    LOG_INF("SLP", "Sleep drain window extended to %lu ms for a queued download",
+            static_cast<unsigned long>(requested));
+  }
+  return limits;
+}
+
 // Plugin-event delivery on the way into deep sleep. sleep.enter is delivered
 // now — over the live connection, or by bringing WiFi up when a plugin
 // subscribes (e.g. fetching a fresh /sleep.bmp so THIS sleep shows it — the
@@ -498,7 +513,7 @@ static void deliverSleepPluginEvents(const bool allowNetwork) {
     return;
   }
   if (WiFi.status() == WL_CONNECTED) {
-    pluginevents::drain(&renderer, 4, SLEEP_DRAIN_LIMITS);
+    pluginevents::drain(&renderer, 4, sleepDrainLimits());
     return;
   }
   // Any connect-flagged queued event justifies the join, not only
@@ -508,7 +523,7 @@ static void deliverSleepPluginEvents(const bool allowNetwork) {
     LOG_INF("SLP", "Sleep events not delivered: no queued event asks for a connection");
     return;
   }
-  if (joinWifiForSleep(true)) pluginevents::drain(&renderer, 4, SLEEP_DRAIN_LIMITS);
+  if (joinWifiForSleep(true)) pluginevents::drain(&renderer, 4, sleepDrainLimits());
 }
 
 // Sync On Sleep over Bluetooth: advertise for the phone (CrossPoint Relay) and let it relay the
