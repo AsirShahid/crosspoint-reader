@@ -67,6 +67,8 @@ class ProtocolTest {
             override val serverUrl = "https://example.invalid"
             override val username = "u"
             override val authKey = "k"
+            override val inboxToken = "t"
+            override val hasInboxToken = true
             override val hasLogin = true
         })
         assertTrue(c.allowed("GET", "/syncs/progress/abc123?position_kinds=locator,percentage"))
@@ -75,5 +77,24 @@ class ProtocolTest {
         assertEquals(false, c.allowed("PUT", "/users/create"))
         assertEquals(false, c.allowed("GET", "/api/v1/bookmarks/abc"))
         assertEquals(false, c.allowed("DELETE", "/syncs/progress"))
+    }
+
+    @Test
+    fun aChunkStaysInsideOneMessageAtEveryMtu() {
+        // base64 grows 3 bytes to 4, plus the small JSON envelope around it.
+        val chunk = ByteArray(Protocol.CHUNK_BYTES) { 'x'.code.toByte() }
+        val encoded = android.util.Base64.encodeToString(chunk, android.util.Base64.NO_WRAP)
+        // Generous fixed widths for id and offset: {"t":"data","id":N,"o":M,"d":""}
+        val envelope = """{"t":"data","id":4294967295,"o":4294967295,"d":""}""".length
+        assertTrue(
+            "chunk message must fit MAX_MESSAGE (was ${encoded.length + envelope})",
+            encoded.length + envelope < Protocol.MAX_MESSAGE,
+        )
+    }
+
+    @Test
+    fun protocolAdvertisesTransferSupport() {
+        // The reader enables book transfer only for a phone that says v2 in its hello.
+        assertEquals(2, Protocol.VERSION)
     }
 }

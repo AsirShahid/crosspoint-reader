@@ -124,6 +124,7 @@ class RelaySession(
                     "req" -> {
                         if (handleRequest(msg)) synced++
                     }
+                    "get" -> handleGet(msg)
                     "bye" -> return Outcome(true, "Synced with reader $firmware ($synced call(s))", synced)
                 }
             }
@@ -148,6 +149,52 @@ class RelaySession(
         val ok = send(reply.toString())
         SyncLog.add(response.status in 200..299 && ok, describe(method, body, response))
         return ok && response.status in 200..299
+    }
+
+    /**
+     * Streams one book (protocol 2): the reader asked for [msg]'s path; fetch it with the reader's
+     * inbox token and push it back in chunks as it arrives, so the book never sits in the phone's
+     * memory. The reader writes a .part file and only keeps the book when the closing "end" byte
+     * count matches, so a dropped link loses nothing.
+     */
+    private suspend fun handleGet(msg: JSONObject) {
+        val id = msg.optLong("id")
+        val path = msg.optString("p")
+        var offset = 0L
+        val startedAt = System.currentTimeMillis()
+        var accepted = false
+
+        val status = client.stream(
+            path,
+            onMeta = { code, length ->
+                val meta = JSONObject().put("t", "meta").put("id", id).put("s", code)
+                meta.put("len", length ?: JSONObject.NULL)
+                accepted = code in 200..299 && send(meta.toString())
+            },
+            onChunk = { chunk ->
+                if (!accepted) {
+                    false
+                } else {
+                    val chunkMsg = JSONObject()
+                        .put("t", "data").put("id", id).put("o", offset)
+                        .put("d", android.util.Base64.encodeToString(chunk, android.util.Base64.NO_WRAP))
+                    val sent = send(chunkMsg.toString())
+                    if (sent) offset += chunk.size
+                    sent
+                }
+            },
+        )
+
+        if (status !in 200..299 || !accepted) {
+            send(JSONObject().put("t", "err").put("id", id).put("s", status).toString())
+            SyncLog.add(false, "Book transfer failed: HTTP $status at ${offset / 1024} KB")
+            return
+        }
+
+        val ended = send(JSONObject().put("t", "end").put("id", id).put("n", offset).toString())
+        val seconds = ((System.currentTimeMillis() - startedAt) / 1000).coerceAtLeast(1)
+        SyncLog.add(ended, "Sent ${path.substringAfterLast('/')} (${offset / 1024} KB in ${seconds}s)")
+        if (ended) synced++
     }
 
     private fun describe(method: String, body: String?, response: KosyncClient.Response): String {

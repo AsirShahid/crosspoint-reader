@@ -4,8 +4,10 @@
 
 #include <ArduinoJson.h>
 #include <BlePageTurner.h>
+#include <HalStorage.h>
 #include <Logging.h>
 #include <NimBLEDevice.h>
+
 #include <esp_timer.h>
 
 #include <atomic>
@@ -23,7 +25,10 @@ constexpr char TX_UUID[] = "15775fd0-4c21-4d3d-bb7c-43f7af860003";  // reader ->
 constexpr char RX_UUID[] = "15775fd0-4c21-4d3d-bb7c-43f7af860004";  // phone -> reader, write
 constexpr char DEVICE_NAME[] = "CrossPoint";
 
-constexpr int PROTOCOL_VERSION = 1;
+constexpr int PROTOCOL_VERSION = 2;
+// 1 is the progress-only relay (docs/ble-sync.md); 2 adds streamed book transfer
+// (docs/ble-book-transfer.md). The reader speaks both: a v1 phone still relays progress.
+constexpr int PROTOCOL_VERSION_MIN = 1;
 constexpr uint16_t PREFERRED_MTU = 247;
 constexpr uint16_t DEFAULT_MTU = 23;
 // Frame header: bit 7 marks the last frame of a message, bits 0-6 count frames (mod 128).
@@ -33,9 +38,44 @@ constexpr uint8_t FRAME_INDEX_MASK = 0x7F;
 constexpr size_t MAX_MESSAGE = 4096;
 // Above the phone's own HTTP limits (10 s connect + 15 s read), so its answer is never cut off.
 constexpr uint32_t RESPONSE_TIMEOUT_MS = 30000;
+// A book transfer is many chunks over a slow link; the phone's HTTP read timeout bounds a stall.
+// Generous enough for the largest edition over a congested link, short enough to fail eventually.
+constexpr uint32_t TRANSFER_TIMEOUT_MS = 10UL * 60UL * 1000UL;
 constexpr int LINK_FAILED = -1;
 
 uint32_t nowMs() { return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL); }
+
+// Standard base64 decode (the phone sends RFC 4648 alphabet, no line breaks). Returns the decoded
+// byte count, or -1 on a bad character or a length that cannot be base64. `cap` bounds the write.
+int decodeBase64(const char* in, size_t len, uint8_t* out, size_t cap) {
+  if (len % 4 != 0) return -1;
+  size_t written = 0;
+  auto value = [](const char c) -> int {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+  };
+  for (size_t i = 0; i < len; i += 4) {
+    const bool pad2 = in[i + 2] == '=';
+    const bool pad3 = in[i + 3] == '=';
+    const int a = value(in[i]);
+    const int b = value(in[i + 1]);
+    const int c = pad2 ? 0 : value(in[i + 2]);
+    const int d = (pad2 || pad3) ? 0 : value(in[i + 3]);
+    if (a < 0 || b < 0 || c < 0 || d < 0) return -1;
+    const uint32_t v = (static_cast<uint32_t>(a) << 18) | (static_cast<uint32_t>(b) << 12) |
+                       (static_cast<uint32_t>(c) << 6) | static_cast<uint32_t>(d);
+    const size_t bytes = pad2 ? 1 : (pad3 ? 2 : 3);
+    if (written + bytes > cap) return -1;
+    out[written++] = static_cast<uint8_t>((v >> 16) & 0xFF);
+    if (bytes > 1) out[written++] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    if (bytes > 2) out[written++] = static_cast<uint8_t>(v & 0xFF);
+  }
+  return static_cast<int>(written);
+}
 
 // Shared with the NimBLE host task.
 std::atomic<bool> connected{false};
@@ -44,6 +84,8 @@ std::atomic<uint16_t> connHandle{0};
 std::atomic<uint16_t> linkMtu{DEFAULT_MTU};
 // The connected phone's hello was answered. Cleared on disconnect: a reconnecting phone greets again.
 std::atomic<bool> helloDone{false};
+// The phone's hello said it speaks protocol 2, so streamed book transfer is available.
+std::atomic<bool> helloTransfer{false};
 
 // Receive side: the host task reassembles frames into rxPartial and moves a finished message into
 // inbox, then gives inboxReady. Single slot: the phone sends one message per request.
@@ -210,6 +252,10 @@ void handleUnsolicited(const std::string& message) {
   JsonDocument doc;
   if (deserializeJson(doc, message) != DeserializationError::Ok) return;
   if (doc["t"] != "hello") return;
+  // The phone states its own version; ours must be at least 1 (progress relay) and the phone's
+  // transfer support is what enables streamed books.
+  const int phoneVersion = doc["v"] | 1;
+  helloTransfer.store(phoneVersion >= 2);
   JsonDocument reply;
   reply["t"] = "hello";
   reply["v"] = PROTOCOL_VERSION;
@@ -217,7 +263,8 @@ void handleUnsolicited(const std::string& message) {
   std::string out;
   serializeJson(reply, out);
   helloDone.store(send(out));
-  LOG_INF("BLESYNC", "Hello from phone (app %s): %s", doc["app"] | "?", helloDone.load() ? "ready" : "reply failed");
+  LOG_INF("BLESYNC", "Hello from phone (app %s, v%d%s): %s", doc["app"] | "?", phoneVersion,
+          helloTransfer.load() ? ", books" : "", helloDone.load() ? "ready" : "reply failed");
 }
 
 void resetState() {
@@ -225,6 +272,7 @@ void resetState() {
   subscribed.store(false);
   linkMtu.store(DEFAULT_MTU);
   helloDone.store(false);
+  helloTransfer.store(false);
   server = nullptr;
   txChar = nullptr;
   if (rxMutex) {
@@ -371,6 +419,133 @@ int bleSyncLink::exchange(const char* method, const std::string& path, const std
   return LINK_FAILED;
 }
 
+int bleSyncLink::fetchToFile(const std::string& path, const std::string& destPath,
+                             const std::function<void(size_t, size_t)>& progress) {
+  if (!ready()) return LINK_FAILED;
+  // One book at a time, and never outside the inbox tree the phone is allowed to relay.
+  if (path.rfind("/inbox/", 0) != 0 || path.find("..") != std::string::npos) return LINK_FAILED;
+
+  const std::string partPath = destPath + ".part";
+  // Start over: a stale partial from a previous attempt would be mixed with new bytes.
+  Storage.remove(partPath.c_str());
+
+  HalFile file;
+  if (!Storage.openFileForWrite("BLESYNC", partPath, file)) {
+    LOG_ERR("BLESYNC", "cannot open %s", partPath.c_str());
+    return LINK_FAILED;
+  }
+
+  size_t written = 0;
+  size_t total = 0;
+  bool totalKnown = false;
+  int status = LINK_FAILED;
+  bool ok = false;
+
+  const uint32_t id = ++nextRequestId;
+  {
+    JsonDocument doc;
+    doc["t"] = "get";
+    doc["id"] = id;
+    doc["p"] = path;
+    doc["off"] = 0;
+    std::string message;
+    serializeJson(doc, message);
+    if (message.size() > MAX_MESSAGE || !send(message)) {
+      file.close();
+      Storage.remove(partPath.c_str());
+      return LINK_FAILED;
+    }
+  }
+
+  // A book takes minutes, not the 30 s a progress answer gets.
+  const uint32_t deadline = nowMs() + TRANSFER_TIMEOUT_MS;
+  std::string in;
+  while (receive(in, deadline)) {
+    JsonDocument doc;
+    if (deserializeJson(doc, in) != DeserializationError::Ok) continue;
+    if (doc["t"] == "hello") {
+      handleUnsolicited(in);
+      continue;
+    }
+    if (doc["id"].as<uint32_t>() != id) continue;
+
+    const char* kind = doc["t"] | "";
+    if (std::strcmp(kind, "meta") == 0) {
+      status = doc["s"] | LINK_FAILED;
+      if (status < 200 || status >= 300) break;
+      const long long len = doc["len"] | -1LL;
+      if (len > 0) {
+        total = static_cast<size_t>(len);
+        totalKnown = true;
+      }
+      continue;
+    }
+    if (std::strcmp(kind, "data") == 0) {
+      const long long offset = doc["o"] | -1LL;
+      if (offset < 0 || static_cast<size_t>(offset) != written) {
+        LOG_ERR("BLESYNC", "chunk gap at %lld, have %u", offset, (unsigned)written);
+        break;
+      }
+      const std::string encoded = doc["d"] | "";
+      // One framed message is at most MAX_MESSAGE, so the decoded chunk fits here.
+      uint8_t chunk[MAX_MESSAGE];
+      const int n = decodeBase64(encoded.data(), encoded.size(), chunk, sizeof(chunk));
+      if (n <= 0) break;
+      if (file.write(chunk, static_cast<size_t>(n)) != static_cast<size_t>(n)) {
+        LOG_ERR("BLESYNC", "SD write failed at %u", (unsigned)written);
+        break;
+      }
+      written += static_cast<size_t>(n);
+      if (progress) progress(written, totalKnown ? total : 0);
+      continue;
+    }
+    if (std::strcmp(kind, "end") == 0) {
+      const long long n = doc["n"] | -1LL;
+      if (n < 0 || static_cast<size_t>(n) != written) {
+        LOG_ERR("BLESYNC", "size mismatch: end says %lld, wrote %u", n, (unsigned)written);
+        break;
+      }
+      if (totalKnown && total != written) {
+        LOG_ERR("BLESYNC", "size mismatch: meta said %u, wrote %u", (unsigned)total, (unsigned)written);
+        break;
+      }
+      ok = true;
+      break;
+    }
+    if (std::strcmp(kind, "err") == 0) {
+      status = doc["s"] | LINK_FAILED;
+      break;
+    }
+  }
+
+  file.flush();
+  file.close();
+  if (!ok) {
+    Storage.remove(partPath.c_str());
+    LOG_ERR("BLESYNC", "transfer failed: %s (status %d)", path.c_str(), status);
+    return status < 0 ? status : LINK_FAILED;
+  }
+  // Commit with the same park-and-swap the plugin download uses, so a failed rename cannot lose
+  // an existing book at the destination.
+  const std::string bak = destPath + ".bak";
+  Storage.remove(bak.c_str());
+  const bool hadDest = Storage.exists(destPath.c_str());
+  if (hadDest && !Storage.rename(destPath.c_str(), bak.c_str())) {
+    Storage.remove(partPath.c_str());
+    return LINK_FAILED;
+  }
+  if (!Storage.rename(partPath.c_str(), destPath.c_str())) {
+    Storage.remove(partPath.c_str());
+    if (hadDest) Storage.rename(bak.c_str(), destPath.c_str());
+    return LINK_FAILED;
+  }
+  Storage.remove(bak.c_str());
+  LOG_INF("BLESYNC", "received %s (%u bytes)", path.c_str(), (unsigned)written);
+  return status;
+}
+
+bool bleSyncLink::supportsTransfer() { return ready() && helloTransfer.load(); }
+
 void bleSyncLink::close() {
   if (!linkOpen) return;
   if (server) server->advertiseOnDisconnect(false);
@@ -400,6 +575,10 @@ int bleSyncLink::exchange(const char*, const std::string&, const std::string&, s
   response.clear();
   return -1;
 }
+int bleSyncLink::fetchToFile(const std::string&, const std::string&, const std::function<void(size_t, size_t)>&) {
+  return -1;
+}
+bool bleSyncLink::supportsTransfer() { return false; }
 void bleSyncLink::close() {}
 
 #endif  // CROSSPOINT_BLE_SYNC

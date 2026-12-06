@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 // Reading-progress sync through a phone over Bluetooth LE (the CrossPoint Relay app in
@@ -36,6 +37,18 @@ bool waitReady(uint32_t timeoutMs);
 // (>0), 0 when the phone could not reach the server, or a negative value when the link failed.
 // response receives the server's JSON body (empty when there was none).
 int exchange(const char* method, const std::string& path, const std::string& body, std::string& response);
+
+// Streams one file through the phone into `destPath` (protocol 2, docs/ble-book-transfer.md).
+// The phone fetches `path` (always /inbox/...) and sends it in chunks; the reader writes
+// "<dest>.part" and renames it only after the byte count checks out. `progress` is called with the
+// bytes written so far (may be null). Returns the HTTP status the phone got, or a negative value
+// when the link failed or the transfer did not check out.
+int fetchToFile(const std::string& path, const std::string& destPath,
+                const std::function<void(size_t written, size_t total)>& progress);
+
+// True when the connected phone speaks transfer protocol 2 (docs/ble-book-transfer.md). A phone
+// that only knows the progress relay answers protocol 1 and this stays false.
+bool supportsTransfer();
 
 // Tells the phone the session is over, disconnects and shuts the stack down.
 void close();

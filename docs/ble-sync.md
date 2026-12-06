@@ -5,13 +5,16 @@ through a phone over Bluetooth LE instead of joining WiFi. The phone app, **Cros
 (`companion/android`), holds the sync-server login and performs the two KOSync progress calls for the
 reader. The server sees the same requests the reader would send over WiFi.
 
+Book transfer over the same link is documented separately in [ble-book-transfer.md](ble-book-transfer.md).
+
 ## What syncs
 
 | Trigger | Over Bluetooth |
 | --- | --- |
 | Sync Progress (reader menu or Menu long-press) | Yes. Waits up to 45 s for the phone. |
 | Sync On Sleep | Yes. Advertises up to 20 s after the sleep screen is up; skipped below 10% battery. |
-| Sync On Book Open (new, off by default) | Yes. Waits up to 10 s, then opens the book anyway. |
+| Sync On Book Open (off by default) | Yes. Waits up to 10 s, then opens the book anyway. Also works over WiFi. |
+| Sync Books (Settings > Network) | Yes, with a v2 phone. Sends whole books, not progress. |
 | Bookmarks, clippings, reading sessions | No. These still need a WiFi sync. |
 
 Smart sync, the XPath mapping and the "never move the server backwards on sleep" rule are upstream's
@@ -27,20 +30,29 @@ code paths unchanged; only the transport differs.
 3. Phone: install CrossPoint Relay, enter the server URL and login, **Save and check**.
 4. Reader: open a book, choose **Sync Progress**. While it shows *Waiting for phone*, tap **Pair reader** in
    the app and pick *CrossPoint*. The first sync runs right after pairing.
-5. Optional: turn on **Sync On Sleep** and **Sync On Book Open** on the reader.
+5. Optional: turn on **Sync On Sleep** and **Sync On Book Open** on the reader. Sync On Book Open works
+   over WiFi as well; over Bluetooth it keeps the short wait for the phone.
+6. Optional, books: in CrossPoint Relay, paste the reader's inbox token (on the card at
+   `/plugins/hermes-inbox/config.json`). Settings > Network > **Sync Books** then pulls missing books
+   through the phone. See [ble-book-transfer.md](ble-book-transfer.md).
 
 After pairing the app wakes by itself: Android's companion-device presence callback and a filtered
 background scan both start a short foreground session when the reader advertises.
 
-## Protocol (version 1)
+## Protocol (version 2)
 
 GATT service `15775fd0-4c21-4d3d-bb7c-43f7af860001`, advertised only while a sync waits for the phone.
 
 | Characteristic | UUID suffix | Properties | Direction |
 | --- | --- | --- | --- |
-| Info | `...0002` | Read | `{"v":1,"fw":"<version>"}` |
+| Info | `...0002` | Read | `{"v":2,"fw":"<version>"}` |
 | TX | `...0003` | Notify | reader to phone |
 | RX | `...0004` | Write, Write without response | phone to reader |
+
+Version 1 (progress relay only) is unchanged and still accepted; version 2 adds the streamed book
+transfer messages (`get`/`meta`/`data`/`end`) described in
+[ble-book-transfer.md](ble-book-transfer.md). The reader answers with its own version and enables book
+transfer only when the phone's hello said `v >= 2`.
 
 Messages are UTF-8 JSON, at most 4096 bytes, split into frames. Byte 0 of each frame: bit 7 set on the last
 frame of a message, bits 0-6 count the frames of the message from 0 (mod 128). The rest of the frame is the

@@ -84,6 +84,7 @@ private fun RelayScreen(activity: ComponentActivity) {
     var url by remember { mutableStateOf(settings.serverUrl) }
     var user by remember { mutableStateOf(settings.username.ifEmpty { "asir" }) }
     var password by remember { mutableStateOf("") }
+    var inboxToken by remember { mutableStateOf("") }
     var loginStatus by remember {
         mutableStateOf(if (settings.hasLogin) "Login saved" else "Enter your crosspoint-sync login")
     }
@@ -162,11 +163,18 @@ private fun RelayScreen(activity: ComponentActivity) {
                     label = { Text(if (settings.hasLogin) "Password (saved; type to change)" else "Password") },
                     singleLine = true, visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                OutlinedTextField(inboxToken, { inboxToken = it }, Modifier.fillMaxWidth(),
+                    label = { Text(if (settings.hasInboxToken) "Reader inbox token (saved)" else "Reader inbox token") },
+                    supportingText = { Text("For sending books over Bluetooth. In the reader's SD card file /plugins/hermes-inbox/config.json.") },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
                 Button(onClick = {
                     settings.serverUrl = url
                     settings.username = user
                     if (password.isNotEmpty()) settings.authKey = Settings.md5(password)
+                    if (inboxToken.isNotEmpty()) settings.inboxToken = inboxToken
                     password = ""
+                    inboxToken = ""
                     loginStatus = "Checking..."
                     scope.launch {
                         val r = withContext(Dispatchers.IO) { KosyncClient(settings).call("GET", "/users/auth", null) }

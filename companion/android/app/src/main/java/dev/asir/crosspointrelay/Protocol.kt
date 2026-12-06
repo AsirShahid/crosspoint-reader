@@ -10,7 +10,11 @@ import java.util.UUID
  * message, bits 0-6 count frames from 0 (mod 128). The rest of the frame is the next slice.
  */
 object Protocol {
-    const val VERSION = 1
+    // 1: progress relay only. 2 adds streamed book transfer (docs/ble-book-transfer.md in the
+    // firmware repository). The reader accepts either and upgrades itself from our hello.
+    const val VERSION = 2
+    // Version 1 readers ignore the transfer messages; the app falls back to the progress relay.
+    const val MIN_VERSION = 1
     val SERVICE: UUID = UUID.fromString("15775fd0-4c21-4d3d-bb7c-43f7af860001")
     val INFO: UUID = UUID.fromString("15775fd0-4c21-4d3d-bb7c-43f7af860002")
     val TX: UUID = UUID.fromString("15775fd0-4c21-4d3d-bb7c-43f7af860003") // reader -> phone (notify)
@@ -19,6 +23,11 @@ object Protocol {
 
     const val PREFERRED_MTU = 247
     const val MAX_MESSAGE = 4096
+    /**
+     * Payload bytes per transfer chunk. A chunk message is a small JSON envelope plus base64, and
+     * base64 grows 3 bytes to 4, so this stays well under MAX_MESSAGE at every MTU.
+     */
+    const val CHUNK_BYTES = 1024
     private const val LAST = 0x80
     private const val INDEX_MASK = 0x7F
 
