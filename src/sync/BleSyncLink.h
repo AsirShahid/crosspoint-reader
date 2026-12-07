@@ -46,9 +46,22 @@ int exchange(const char* method, const std::string& path, const std::string& bod
 int fetchToFile(const std::string& path, const std::string& destPath,
                 const std::function<void(size_t written, size_t total)>& progress);
 
+// Protocol 3: asks the phone which books to send and streams its answer into `destPath` as a
+// manifest-shaped JSON (same shape as the server's /inbox/manifest). This is what lets the app
+// choose the books instead of the reader pulling the whole library. Same chunking and checks as
+// fetchToFile; returns 200 on success.
+int fetchPlanToFile(const std::string& destPath, const std::function<void(size_t written, size_t total)>& progress);
+
+// Shared implementation of a streamed request. Internal: callers use fetchToFile/fetchPlanToFile.
+int streamToFile(const char* kind, const std::string& path, const std::string& destPath,
+                 const std::function<void(size_t written, size_t total)>& progress);
+
 // True when the connected phone speaks transfer protocol 2 (docs/ble-book-transfer.md). A phone
 // that only knows the progress relay answers protocol 1 and this stays false.
 bool supportsTransfer();
+
+// True when the phone speaks protocol 3 and can answer a plan request (fetchPlanToFile).
+bool supportsPlan();
 
 // Tells the phone the session is over, disconnects and shuts the stack down.
 void close();

@@ -139,10 +139,15 @@ void BookSyncActivity::fetchManifest() {
   bool fetched = false;
 
   if (viaPhone) {
-    // Same two-step over Bluetooth: the phone fetches it, then streams it back in chunks into a
-    // temp file, which is read here. /inbox/manifest is a legal transfer path for the phone.
+    // Same two-step over Bluetooth: the phone produces the manifest, then streams it back in chunks
+    // into a temp file, which is read here. A phone that speaks protocol 3 answers a plan: the
+    // manifest narrowed to the books the user chose in the app. An older phone only relays the
+    // whole server manifest (/inbox/manifest is a legal transfer path for it).
     const std::string tmp = "/.crosspoint/manifest.sync.json";
-    const int status = bleSyncLink::fetchToFile("/inbox/manifest", tmp, nullptr);
+    const bool plan = bleSyncLink::supportsPlan();
+    const int status =
+        plan ? bleSyncLink::fetchPlanToFile(tmp, nullptr) : bleSyncLink::fetchToFile("/inbox/manifest", tmp, nullptr);
+    LOG_INF(TAG, "Manifest over Bluetooth via %s -> %d", plan ? "plan" : "full manifest", status);
     if (status >= 200 && status < 300) {
       fetched = Storage.readFileToString(TAG, tmp, booksync::MAX_MANIFEST_BYTES, body);
     } else {

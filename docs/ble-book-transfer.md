@@ -53,6 +53,27 @@ headers for `/inbox/*` requests, so there is no separate token to enter. The ser
 Bearer `INBOX_TOKEN` (used by the reader's sleep-push plugin) and HTTP Basic with the sync login (used by
 the reader's own WiFi Sync Books).
 
+## Protocol 3: the phone chooses the books
+
+With protocol 2 the reader asks for `/inbox/manifest`, so every Sync Books pulled the whole server
+library. Protocol 3 lets the phone decide. The app has a **Books for the reader** section: send
+everything (the default, same as before) or only the books ticked in **Choose books**.
+
+1. **Reader → phone: `{"t":"plan","id":<n>}`** — sent instead of `get /inbox/manifest` when the phone's
+   hello said `"v":3` (`bleSyncLink::supportsPlan()`). It carries no path and no offset.
+2. **Phone → reader:** the same `meta`, `data` and `end` messages as a book (or `err`), whose body is a
+   manifest in exactly the shape of `/inbox/manifest` with only the chosen books. The phone fetches the
+   current library listing from the server, keeps the chosen ids in manifest order, and passes each book
+   object through untouched. An id the server no longer lists is dropped. At most 512 books and 240 KiB,
+   inside the reader's own manifest limits; a book that would overflow is left for the next sync.
+   `err` status `-3` means the server's answer was not a manifest.
+3. The reader then does what it always did with a manifest: diff against the SD card, download what is
+   missing with `get`. Nothing else changed, so a plan can only ever be smaller than the full manifest.
+
+"Only the books I choose" with nothing ticked sends an empty plan, so Sync Books reports up to date
+instead of falling back to the whole library. A v2 phone never sees a plan request, and a v3 phone talking
+to a v2 reader is never asked for one, so the versions mix freely.
+
 ## Limits
 
 - BLE throughput is roughly 20-60 KB/s in practice, so a novel takes a few seconds and a large illustrated

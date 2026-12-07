@@ -25,9 +25,10 @@ constexpr char TX_UUID[] = "15775fd0-4c21-4d3d-bb7c-43f7af860003";  // reader ->
 constexpr char RX_UUID[] = "15775fd0-4c21-4d3d-bb7c-43f7af860004";  // phone -> reader, write
 constexpr char DEVICE_NAME[] = "CrossPoint";
 
-constexpr int PROTOCOL_VERSION = 2;
-// 1 is the progress-only relay (docs/ble-sync.md); 2 adds streamed book transfer
-// (docs/ble-book-transfer.md). The reader speaks both: a v1 phone still relays progress.
+constexpr int PROTOCOL_VERSION = 3;
+// 1 is the progress-only relay (docs/ble-sync.md); 2 adds streamed book transfer and 3 the plan
+// request (docs/ble-book-transfer.md). The reader speaks all three: a v1 phone still relays progress,
+// a v2 phone still streams books from the whole server manifest.
 constexpr int PROTOCOL_VERSION_MIN = 1;
 constexpr uint16_t PREFERRED_MTU = 247;
 constexpr uint16_t DEFAULT_MTU = 23;
@@ -86,6 +87,8 @@ std::atomic<uint16_t> linkMtu{DEFAULT_MTU};
 std::atomic<bool> helloDone{false};
 // The phone's hello said it speaks protocol 2, so streamed book transfer is available.
 std::atomic<bool> helloTransfer{false};
+// ...and protocol 3, so it can answer a plan request (which books to send).
+std::atomic<bool> helloPlan{false};
 
 // Receive side: the host task reassembles frames into rxPartial and moves a finished message into
 // inbox, then gives inboxReady. Single slot: the phone sends one message per request.
@@ -256,6 +259,7 @@ void handleUnsolicited(const std::string& message) {
   // transfer support is what enables streamed books.
   const int phoneVersion = doc["v"] | 1;
   helloTransfer.store(phoneVersion >= 2);
+  helloPlan.store(phoneVersion >= 3);
   JsonDocument reply;
   reply["t"] = "hello";
   reply["v"] = PROTOCOL_VERSION;
@@ -263,8 +267,9 @@ void handleUnsolicited(const std::string& message) {
   std::string out;
   serializeJson(reply, out);
   helloDone.store(send(out));
-  LOG_INF("BLESYNC", "Hello from phone (app %s, v%d%s): %s", doc["app"] | "?", phoneVersion,
-          helloTransfer.load() ? ", books" : "", helloDone.load() ? "ready" : "reply failed");
+  LOG_INF("BLESYNC", "Hello from phone (app %s, v%d%s%s): %s", doc["app"] | "?", phoneVersion,
+          helloTransfer.load() ? ", books" : "", helloPlan.load() ? ", plan" : "",
+          helloDone.load() ? "ready" : "reply failed");
 }
 
 void resetState() {
@@ -273,6 +278,7 @@ void resetState() {
   linkMtu.store(DEFAULT_MTU);
   helloDone.store(false);
   helloTransfer.store(false);
+  helloPlan.store(false);
   server = nullptr;
   txChar = nullptr;
   if (rxMutex) {
@@ -424,7 +430,19 @@ int bleSyncLink::fetchToFile(const std::string& path, const std::string& destPat
   if (!ready()) return LINK_FAILED;
   // One book at a time, and never outside the inbox tree the phone is allowed to relay.
   if (path.rfind("/inbox/", 0) != 0 || path.find("..") != std::string::npos) return LINK_FAILED;
+  return streamToFile("get", path, destPath, progress);
+}
 
+int bleSyncLink::fetchPlanToFile(const std::string& destPath, const std::function<void(size_t, size_t)>& progress) {
+  if (!ready()) return LINK_FAILED;
+  // The phone answers with a manifest-shaped JSON of the books it wants sent (protocol 3).
+  return streamToFile("plan", "", destPath, progress);
+}
+
+// Shared body of a streamed request: send the request message, then write "data" chunks to
+// destPath until "end". `path` is empty for request kinds that carry no path (plan).
+int bleSyncLink::streamToFile(const char* kind, const std::string& path, const std::string& destPath,
+                              const std::function<void(size_t, size_t)>& progress) {
   const std::string partPath = destPath + ".part";
   // Start over: a stale partial from a previous attempt would be mixed with new bytes.
   Storage.remove(partPath.c_str());
@@ -444,10 +462,12 @@ int bleSyncLink::fetchToFile(const std::string& path, const std::string& destPat
   const uint32_t id = ++nextRequestId;
   {
     JsonDocument doc;
-    doc["t"] = "get";
+    doc["t"] = kind;
     doc["id"] = id;
-    doc["p"] = path;
-    doc["off"] = 0;
+    if (!path.empty()) {
+      doc["p"] = path;
+      doc["off"] = 0;
+    }
     std::string message;
     serializeJson(doc, message);
     if (message.size() > MAX_MESSAGE || !send(message)) {
@@ -545,6 +565,7 @@ int bleSyncLink::fetchToFile(const std::string& path, const std::string& destPat
 }
 
 bool bleSyncLink::supportsTransfer() { return ready() && helloTransfer.load(); }
+bool bleSyncLink::supportsPlan() { return ready() && helloPlan.load(); }
 
 void bleSyncLink::close() {
   if (!linkOpen) return;
@@ -578,7 +599,13 @@ int bleSyncLink::exchange(const char*, const std::string&, const std::string&, s
 int bleSyncLink::fetchToFile(const std::string&, const std::string&, const std::function<void(size_t, size_t)>&) {
   return -1;
 }
+int bleSyncLink::fetchPlanToFile(const std::string&, const std::function<void(size_t, size_t)>&) { return -1; }
+int bleSyncLink::streamToFile(const char*, const std::string&, const std::string&,
+                              const std::function<void(size_t, size_t)>&) {
+  return -1;
+}
 bool bleSyncLink::supportsTransfer() { return false; }
+bool bleSyncLink::supportsPlan() { return false; }
 void bleSyncLink::close() {}
 
 #endif  // CROSSPOINT_BLE_SYNC
