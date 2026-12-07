@@ -14,7 +14,7 @@ Book transfer over the same link is documented separately in [ble-book-transfer.
 | Sync Progress (reader menu or Menu long-press) | Yes. Waits up to 45 s for the phone. |
 | Sync On Sleep | Yes. Advertises up to 20 s after the sleep screen is up; skipped below 10% battery. |
 | Sync On Book Open (off by default) | Yes. Waits up to 10 s, then opens the book anyway. Also works over WiFi. |
-| Sync Books (Settings > Network) | Yes, with a v2 phone. Sends whole books, not progress. |
+| Sync Books (Settings > Connectivity) | Yes, with a v2 phone. Sends whole books, not progress. |
 | Bookmarks, clippings, reading sessions | No. These still need a WiFi sync. |
 
 Smart sync, the XPath mapping and the "never move the server backwards on sleep" rule are upstream's
@@ -32,7 +32,7 @@ code paths unchanged; only the transport differs.
    the app and pick *CrossPoint*. The first sync runs right after pairing.
 5. Optional: turn on **Sync On Sleep** and **Sync On Book Open** on the reader. Sync On Book Open works
    over WiFi as well; over Bluetooth it keeps the short wait for the phone.
-6. Optional, books: Settings > Network > **Sync Books** pulls missing books through the phone using the
+6. Optional, books: Settings > Connectivity > **Sync Books** pulls missing books through the phone using the
    same login, with no extra setup. See [ble-book-transfer.md](ble-book-transfer.md).
 
 After pairing the app wakes by itself: Android's companion-device presence callback and a filtered
