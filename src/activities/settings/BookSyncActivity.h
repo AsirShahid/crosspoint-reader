@@ -62,6 +62,7 @@ class BookSyncActivity final : public Activity {
   size_t failed = 0;
   size_t bytesDone = 0;
   size_t bytesTotal = 0;
+  int lastDrawnPercent = -1;
   bool cancelRequested = false;
   unsigned long phoneDeadline = 0;
   static constexpr unsigned long PHONE_WAIT_MS = 45000;
@@ -76,6 +77,9 @@ class BookSyncActivity final : public Activity {
   void scanPresent();
   void startNextDownload();
   void finishSync();
+  int currentPercent() const;
+  // Redraws only when the whole percent changes (chunk callbacks fire far more often).
+  void requestProgressRedraw();
 
   static std::string resolveManifestUrl();
   // The SD folder the manifest's relative paths hang from ("/" when unset).

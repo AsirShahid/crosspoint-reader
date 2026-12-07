@@ -287,6 +287,10 @@ void BookSyncActivity::startNextDownload() {
     }
 
     statusMessage = item.book->title.empty() ? item.book->path : item.book->title;
+    // A new book starts at 0%; without this the last book's 100% sat on screen until the first chunk.
+    bytesDone = 0;
+    bytesTotal = 0;
+    lastDrawnPercent = -1;
     requestUpdate(true);
 
     bool delivered = false;
@@ -302,7 +306,7 @@ void BookSyncActivity::startNextDownload() {
               cancelRequested = true;
               bleSyncLink::cancelTransfer();
             }
-            requestUpdate();
+            requestProgressRedraw();
           });
       delivered = status >= 200 && status < 300;
       if (!delivered) LOG_ERR(TAG, "Bluetooth book transfer failed (%d): %s", status, path.c_str());
@@ -317,7 +321,7 @@ void BookSyncActivity::startNextDownload() {
             bytesTotal = total;
             // Cancel is polled by the caller loop; the transfer checks this flag.
             if (mappedInput.wasReleased(MappedInputManager::Button::Back)) cancelRequested = true;
-            requestUpdate();
+            requestProgressRedraw();
           },
           &cancelRequested, KOREADER_STORE.getUsername(), KOREADER_STORE.getPassword());
       if (result == HttpDownloader::ABORTED) cancelRequested = true;
@@ -338,6 +342,19 @@ void BookSyncActivity::startNextDownload() {
     if (cancelRequested) break;
   }
   finishSync();
+}
+
+int BookSyncActivity::currentPercent() const {
+  if (bytesTotal == 0) return 0;
+  return static_cast<int>(static_cast<uint64_t>(bytesDone) * 100 / bytesTotal);
+}
+
+void BookSyncActivity::requestProgressRedraw() {
+  // E-ink: redraw when the whole percent changes, not on every received chunk.
+  const int percent = currentPercent();
+  if (percent == lastDrawnPercent) return;
+  lastDrawnPercent = percent;
+  requestUpdate();
 }
 
 void BookSyncActivity::finishSync() {
@@ -398,15 +415,27 @@ void BookSyncActivity::render(RenderLock&&) {
       break;
 
     case State::DOWNLOADING: {
-      renderer.drawCenteredText(UI_10_FONT_ID, mid - 20, statusMessage.c_str(), true, EpdFontFamily::BOLD);
-      const std::string counter =
-          std::to_string(queueIndex + 1) + " / " + std::to_string(queue.size());
-      renderer.drawCenteredText(UI_10_FONT_ID, mid + 10, counter.c_str());
-      if (bytesTotal > 0) {
-        const int percent = static_cast<int>(static_cast<uint64_t>(bytesDone) * 100 / bytesTotal);
-        const std::string progress = std::to_string(percent) + "%";
-        renderer.drawCenteredText(UI_10_FONT_ID, mid + 40, progress.c_str());
+      const int side = metrics.contentSidePadding;
+      const int textWidth = pageWidth - side * 2;
+      const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
+      const std::string counter = std::string(tr(STR_BOOK)) + " " + std::to_string(queueIndex + 1) + " " +
+                                  tr(STR_SYNC_BOOKS_OF) + " " + std::to_string(queue.size());
+      // Long titles wrap to three lines inside the margins instead of running off both edges.
+      const auto titleLines =
+          renderer.wrappedText(UI_10_FONT_ID, statusMessage.c_str(), textWidth, 3, EpdFontFamily::BOLD);
+      const int blockHeight = lineH + metrics.verticalSpacing * 2 + static_cast<int>(titleLines.size()) * lineH +
+                              metrics.verticalSpacing * 2 + metrics.progressBarHeight + 15 + lineH;
+      int y = mid - blockHeight / 2;
+      renderer.drawCenteredText(UI_10_FONT_ID, y, counter.c_str());
+      y += lineH + metrics.verticalSpacing * 2;
+      for (const auto& line : titleLines) {
+        renderer.drawCenteredText(UI_10_FONT_ID, y, line.c_str(), true, EpdFontFamily::BOLD);
+        y += lineH;
       }
+      y += metrics.verticalSpacing * 2;
+      // total = 1 keeps an empty bar and "0%" up before the first byte arrives, so nothing jumps in.
+      GUI.drawProgressBar(renderer, Rect{side, y, textWidth, metrics.progressBarHeight},
+                          bytesTotal > 0 ? bytesDone : 0, bytesTotal > 0 ? bytesTotal : 1);
       break;
     }
 
@@ -432,7 +461,7 @@ void BookSyncActivity::render(RenderLock&&) {
       break;
   }
 
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+  const auto labels = mappedInput.mapLabels(state == State::DOWNLOADING ? tr(STR_CANCEL) : tr(STR_BACK), "", "", "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   renderer.displayBuffer();
 }
