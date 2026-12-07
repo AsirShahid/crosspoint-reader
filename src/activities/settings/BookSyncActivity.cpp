@@ -10,6 +10,7 @@
 #include <Memory.h>
 #include <WiFi.h>
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 
@@ -30,6 +31,9 @@ constexpr const char* TAG = "BSYNC";
 constexpr size_t MAX_BOOK_BYTES = 64 * 1024 * 1024;
 // Library paths deeper than this are not walked, matching the library builder.
 constexpr int MAX_WALK_DEPTH = 5;
+// Books added to the server or picked in the phone app mid-sync are collected by re-reading the
+// manifest whenever the queue empties; this bounds how many times that can happen in one run.
+constexpr int MAX_REFRESH_ROUNDS = 20;
 }  // namespace
 
 BookSyncActivity::BookSyncActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
@@ -128,11 +132,7 @@ void BookSyncActivity::onWifiResult(const bool connected) {
   fetchManifest();
 }
 
-void BookSyncActivity::fetchManifest() {
-  state = State::FETCHING_MANIFEST;
-  statusMessage = tr(STR_SYNC_BOOKS_FETCHING);
-  requestUpdate(true);
-
+bool BookSyncActivity::loadManifest() {
   // The manifest is small and bounded; buffer it and parse in one pass. The
   // library itself arrives through separate downloads below.
   std::string body;
@@ -173,25 +173,33 @@ void BookSyncActivity::fetchManifest() {
 
   if (!fetched) {
     LOG_ERR(TAG, "Manifest fetch failed (%u bytes)", (unsigned)body.size());
-    state = State::FAILED;
-    errorMessage = tr(STR_SYNC_BOOKS_MANIFEST_FAILED);
-    requestUpdate();
-    return;
+    return false;
   }
 
   const auto parsed = booksync::parseManifest(body, manifest);
   if (parsed != booksync::ParseError::Ok) {
     LOG_ERR(TAG, "Manifest parse failed (%d)", static_cast<int>(parsed));
-    state = State::FAILED;
-    errorMessage = tr(STR_SYNC_BOOKS_MANIFEST_FAILED);
-    requestUpdate();
-    return;
+    return false;
   }
 
   // The parsed manifest holds everything from here on; the raw text would otherwise sit in memory for
   // the whole run of downloads, each of which needs a TLS session's worth of heap.
   body.clear();
   body.shrink_to_fit();
+  return true;
+}
+
+void BookSyncActivity::fetchManifest() {
+  state = State::FETCHING_MANIFEST;
+  statusMessage = tr(STR_SYNC_BOOKS_FETCHING);
+  requestUpdate(true);
+
+  if (!loadManifest()) {
+    state = State::FAILED;
+    errorMessage = tr(STR_SYNC_BOOKS_MANIFEST_FAILED);
+    requestUpdate();
+    return;
+  }
 
   scanPresent();
   queue = booksync::pendingBooks(manifest, presentPaths, syncRoot(), false, 0);
@@ -207,6 +215,9 @@ void BookSyncActivity::fetchManifest() {
   state = State::DOWNLOADING;
   queueIndex = 0;
   downloaded = failed = 0;
+  baseIndex = 0;
+  refreshRounds = 0;
+  failedDest.clear();
   statusMessage = tr(STR_SYNC_BOOKS_DOWNLOADING);
   requestUpdate(true);
   startNextDownload();
@@ -269,7 +280,8 @@ void BookSyncActivity::scanPresent() {
 void BookSyncActivity::startNextDownload() {
   // A loop, not recursion: the library can hold hundreds of books and each
   // frame would sit on the small main-task stack while its download runs.
-  while (!cancelRequested && queueIndex < queue.size()) {
+  while (!cancelRequested) {
+    if (queueIndex >= queue.size() && !refillQueue()) break;
     const auto& item = queue[queueIndex];
     const std::string& dest = item.destPath;
 
@@ -280,6 +292,7 @@ void BookSyncActivity::startNextDownload() {
       const std::string dir = dest.substr(0, slash);
       if (!Storage.exists(dir.c_str()) && !Storage.mkdir(dir.c_str())) {
         LOG_ERR(TAG, "mkdir failed: %s", dir.c_str());
+        failedDest.push_back(dest);
         failed++;
         queueIndex++;
         continue;
@@ -336,12 +349,46 @@ void BookSyncActivity::startNextDownload() {
       downloaded++;
       library::markLibraryIndexDirty();
     } else if (!cancelRequested) {
+      failedDest.push_back(dest);
       failed++;
     }
     queueIndex++;
     if (cancelRequested) break;
   }
   finishSync();
+}
+
+bool BookSyncActivity::refillQueue() {
+  // The queue is spent. Ask again: a book added on the server or chosen in the phone app while this
+  // sync ran joins it, so nobody has to start Sync Books a second time. Books that already failed
+  // this run are not retried, or one bad file would keep the sync going to the round limit.
+  if (refreshRounds >= MAX_REFRESH_ROUNDS) return false;
+  refreshRounds++;
+  const size_t finished = baseIndex + queue.size();
+  // The old queue points into the manifest that is about to be replaced.
+  queue.clear();
+  if (!loadManifest()) {
+    LOG_ERR(TAG, "Manifest refresh failed; finishing with what was downloaded");
+    return false;
+  }
+  scanPresent();
+  auto fresh = booksync::pendingBooks(manifest, presentPaths, syncRoot(), false, 0);
+  for (auto it = fresh.begin(); it != fresh.end();) {
+    bool skip = false;
+    for (const auto& bad : failedDest) {
+      if (bad == it->destPath) {
+        skip = true;
+        break;
+      }
+    }
+    it = skip ? fresh.erase(it) : it + 1;
+  }
+  LOG_INF(TAG, "Refresh %d: %u more to download", refreshRounds, (unsigned)fresh.size());
+  if (fresh.empty()) return false;
+  baseIndex = finished;
+  queue = std::move(fresh);
+  queueIndex = 0;
+  return true;
 }
 
 int BookSyncActivity::currentPercent() const {
@@ -418,8 +465,8 @@ void BookSyncActivity::render(RenderLock&&) {
       const int side = metrics.contentSidePadding;
       const int textWidth = pageWidth - side * 2;
       const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
-      const std::string counter = std::string(tr(STR_BOOK)) + " " + std::to_string(queueIndex + 1) + " " +
-                                  tr(STR_SYNC_BOOKS_OF) + " " + std::to_string(queue.size());
+      const std::string counter = std::string(tr(STR_BOOK)) + " " + std::to_string(std::min(baseIndex + queueIndex + 1, baseIndex + queue.size())) + " " +
+                                  tr(STR_SYNC_BOOKS_OF) + " " + std::to_string(baseIndex + queue.size());
       // Long titles wrap to three lines inside the margins instead of running off both edges.
       const auto titleLines =
           renderer.wrappedText(UI_10_FONT_ID, statusMessage.c_str(), textWidth, 3, EpdFontFamily::BOLD);

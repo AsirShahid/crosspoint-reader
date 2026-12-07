@@ -58,6 +58,10 @@ class BookSyncActivity final : public Activity {
   std::vector<booksync::PendingBook> queue;
 
   size_t queueIndex = 0;
+  // Books finished in earlier rounds, so the counter keeps climbing as the queue refills.
+  size_t baseIndex = 0;
+  int refreshRounds = 0;
+  std::vector<std::string> failedDest;  // not retried by a refill
   size_t downloaded = 0;
   size_t failed = 0;
   size_t bytesDone = 0;
@@ -73,6 +77,10 @@ class BookSyncActivity final : public Activity {
   // Starts the phone transport and waits for CrossPoint Relay, like the progress sync does.
   void connectPhone();
   void fetchManifest();
+  // Fetches and parses the manifest (Wi-Fi or phone). False on any failure; sets no screen state.
+  bool loadManifest();
+  // Re-reads the manifest once the queue is spent; true when new books were queued.
+  bool refillQueue();
   // Walks `root` and fills presentPaths with normalised relative paths.
   void scanPresent();
   void startNextDownload();
