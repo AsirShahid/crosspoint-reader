@@ -48,9 +48,10 @@ re-asks with `off` set to that count, so a 40 MB book survives a page of interfe
 
 ## What the phone needs
 
-Alongside the existing login, the app needs the same Bearer token the reader's inbox plugin uses
-(`INBOX_TOKEN` on the server, in `/plugins/hermes-inbox/config.json` on the card). It stores that as a
-separate field on the login screen, sent as `Authorization: Bearer <token>` for `/inbox/*` requests only.
+Only the sync login it already uses for progress. The app sends the same `x-auth-user` / `x-auth-key`
+headers for `/inbox/*` requests, so there is no separate token to enter. The server also accepts the
+Bearer `INBOX_TOKEN` (used by the reader's sleep-push plugin) and HTTP Basic with the sync login (used by
+the reader's own WiFi Sync Books).
 
 ## Limits
 

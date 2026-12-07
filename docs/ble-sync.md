@@ -32,9 +32,8 @@ code paths unchanged; only the transport differs.
    the app and pick *CrossPoint*. The first sync runs right after pairing.
 5. Optional: turn on **Sync On Sleep** and **Sync On Book Open** on the reader. Sync On Book Open works
    over WiFi as well; over Bluetooth it keeps the short wait for the phone.
-6. Optional, books: in CrossPoint Relay, paste the reader's inbox token (on the card at
-   `/plugins/hermes-inbox/config.json`). Settings > Network > **Sync Books** then pulls missing books
-   through the phone. See [ble-book-transfer.md](ble-book-transfer.md).
+6. Optional, books: Settings > Network > **Sync Books** pulls missing books through the phone using the
+   same login, with no extra setup. See [ble-book-transfer.md](ble-book-transfer.md).
 
 After pairing the app wakes by itself: Android's companion-device presence callback and a filtered
 background scan both start a short foreground session when the reader advertises.
