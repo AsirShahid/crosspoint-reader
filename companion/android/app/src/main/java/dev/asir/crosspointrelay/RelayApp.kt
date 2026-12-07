@@ -62,6 +62,21 @@ class Settings(context: Context) : Login {
 
     override val hasLogin: Boolean get() = username.isNotEmpty() && authKey.isNotEmpty()
 
+    /** True (the default) sends every book the server lists, as protocol 2 always did. */
+    var sendAllBooks: Boolean
+        get() = prefs.getBoolean("sendAllBooks", true)
+        set(v) = prefs.edit().putBoolean("sendAllBooks", v).apply()
+
+    /** Ids of the books ticked in the picker; only used while [sendAllBooks] is off. */
+    var chosenBookIds: Set<String>
+        get() = runCatching {
+            val arr = JSONArray(prefs.getString("chosenBookIds", "[]"))
+            (0 until arr.length()).map { arr.getString(it) }.toSet()
+        }.getOrDefault(emptySet())
+        set(v) = prefs.edit().putString("chosenBookIds", JSONArray(v.toList()).toString()).apply()
+
+    fun bookChoice() = BookPlan.Choice(sendAllBooks, chosenBookIds)
+
     companion object {
         const val DEFAULT_SERVER = "https://crosspoint.asir.dev"
         fun md5(text: String): String =

@@ -24,6 +24,8 @@ class RelaySession(
     private val context: Context,
     private val device: BluetoothDevice,
     private val client: KosyncClient,
+    /** Which books the reader may be sent (protocol 3 plan). Read at each request, so a change in the app applies at once. */
+    private val bookChoice: () -> BookPlan.Choice = { BookPlan.Choice(true, emptySet()) },
 ) {
     sealed interface Op {
         data class Connection(val status: Int, val state: Int) : Op
@@ -127,6 +129,9 @@ class RelaySession(
                     "get" -> {
                         if (handleGet(msg)) synced++
                     }
+                    "plan" -> {
+                        if (handlePlan(msg)) synced++
+                    }
                     "bye" -> return Outcome(true, "Synced with reader $firmware ($synced call(s))", synced)
                 }
             }
@@ -203,6 +208,49 @@ class RelaySession(
         val seconds = ((System.currentTimeMillis() - startedAt) / 1000).coerceAtLeast(1)
         SyncLog.add(ended, "Sent ${path.substringAfterLast('/')} (${offset / 1024} KB in ${seconds}s)")
         return ended
+    }
+
+    /**
+     * Answers a plan request (protocol 3): fetches the library listing, keeps only the books the
+     * user chose in the app (or all of them), and streams that manifest back with the same
+     * meta/data/end messages a book uses. The reader then diffs it against the SD card as usual.
+     * True when the plan was delivered.
+     */
+    private suspend fun handlePlan(msg: JSONObject): Boolean {
+        val id = msg.optLong("id")
+        val (status, manifest) = client.fetchManifest()
+        val plan = manifest?.takeIf { status in 200..299 }?.let { BookPlan.build(it, bookChoice()) }
+        if (plan == null) {
+            val failure = if (status in 200..299) -3 else status // -3: the server's answer was not a manifest
+            send(JSONObject().put("t", "err").put("id", id).put("s", failure).toString())
+            SyncLog.add(false, "Book plan failed: " + if (failure == -3) "server sent no library list" else "HTTP $status")
+            return false
+        }
+        val bytes = plan.toByteArray(Charsets.UTF_8)
+        val count = BookPlan.entries(plan).size
+        val choice = bookChoice()
+        val sent = sendBytes(id, bytes)
+        SyncLog.add(
+            sent,
+            if (choice.sendAll) "Told the reader about all $count books" else "Told the reader about $count chosen book(s)",
+        )
+        return sent
+    }
+
+    /** meta, data chunks, end: an in-memory body sent under [id] the way a streamed book is. */
+    private suspend fun sendBytes(id: Long, bytes: ByteArray): Boolean {
+        if (!send(JSONObject().put("t", "meta").put("id", id).put("s", 200).put("len", bytes.size.toLong()).toString())) {
+            return false
+        }
+        var offset = 0
+        while (offset < bytes.size) {
+            val n = minOf(Protocol.CHUNK_BYTES, bytes.size - offset)
+            val chunk = JSONObject().put("t", "data").put("id", id).put("o", offset.toLong())
+                .put("d", android.util.Base64.encodeToString(bytes, offset, n, android.util.Base64.NO_WRAP))
+            if (!send(chunk.toString())) return false
+            offset += n
+        }
+        return send(JSONObject().put("t", "end").put("id", id).put("n", bytes.size.toLong()).toString())
     }
 
     private fun describe(method: String, body: String?, response: KosyncClient.Response): String {

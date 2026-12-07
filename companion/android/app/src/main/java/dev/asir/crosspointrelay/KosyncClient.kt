@@ -16,6 +16,11 @@ import java.net.URL
 class KosyncClient(private val settings: Login) {
     data class Response(val status: Int, val body: Any?)
 
+    companion object {
+        /** Far above a real library listing (about 60 KB for 150 books) and a hard stop on a runaway answer. */
+        const val MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+    }
+
     fun allowed(method: String, path: String): Boolean = when (method) {
         "GET" -> path.startsWith("/syncs/progress/") || path == "/users/auth"
         "PUT" -> path == "/syncs/progress"
@@ -58,6 +63,46 @@ class KosyncClient(private val settings: Login) {
                 else -> null
             }
         }.getOrNull()
+    }
+
+    /**
+     * GETs the library listing (/inbox/manifest) as text, for the book picker and for answering a
+     * plan request. Only that one path is fetchable this way. status 0: server unreachable; -1: the
+     * answer was larger than [MAX_MANIFEST_BYTES]; -2: refused.
+     */
+    suspend fun fetchManifest(): Pair<Int, String?> = withContext(Dispatchers.IO) {
+        if (!settings.hasLogin) return@withContext 401 to null
+        try {
+            val conn = URL(settings.serverUrl + "/inbox/manifest").openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 30_000
+            conn.setRequestProperty("x-auth-user", settings.username)
+            conn.setRequestProperty("x-auth-key", settings.authKey)
+            conn.setRequestProperty("User-Agent", "CrossPointRelay/${BuildConfig.VERSION_NAME}")
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                conn.disconnect()
+                return@withContext code to null
+            }
+            val out = java.io.ByteArrayOutputStream()
+            conn.inputStream.use { stream ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > MAX_MANIFEST_BYTES) {
+                        conn.disconnect()
+                        return@withContext -1 to null
+                    }
+                }
+            }
+            conn.disconnect()
+            code to out.toString(Charsets.UTF_8.name())
+        } catch (e: Exception) {
+            0 to null
+        }
     }
 
     /**

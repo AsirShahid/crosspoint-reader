@@ -92,7 +92,7 @@ class ProtocolTest {
 
     @Test
     fun protocolAdvertisesTransferSupport() {
-        // The reader enables book transfer only for a phone that says v2 in its hello.
-        assertEquals(2, Protocol.VERSION)
+        // The reader enables book transfer for a phone that says v2 and the plan request for v3.
+        assertEquals(3, Protocol.VERSION)
     }
 }

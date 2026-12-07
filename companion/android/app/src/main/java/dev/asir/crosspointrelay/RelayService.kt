@@ -63,7 +63,7 @@ class RelayService : Service() {
             val manager = getSystemService(BluetoothManager::class.java)
             val device = manager.adapter.getRemoteDevice(address)
             val outcome = withTimeoutOrNull(SESSION_LIMIT_MS) {
-                RelaySession(this@RelayService, device, KosyncClient(settings)).run()
+                RelaySession(this@RelayService, device, KosyncClient(settings)) { settings.bookChoice() }.run()
             } ?: RelaySession.Outcome(false, "Session timed out", 0)
             lastFinishedAt = SystemClock.elapsedRealtime()
             // Calls are logged one by one; only failures before any call need a line of their own.
