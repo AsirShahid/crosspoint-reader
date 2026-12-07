@@ -159,6 +159,7 @@ private fun RelayRoot(activity: ComponentActivity) {
                 state = library,
                 signedIn = signedIn,
                 live = live,
+                onStop = { RelayService.stop(activity) },
                 query = query,
                 onQuery = { query = it },
                 filter = filter,
@@ -176,7 +177,7 @@ private fun RelayRoot(activity: ComponentActivity) {
                 onRefresh = { LibraryStore.refresh(settings) },
                 onOpenSetup = { tab = Tab.SETUP },
             )
-            Tab.ACTIVITY -> ActivityScreen(withServerActivity(log, library.library), live)
+            Tab.ACTIVITY -> ActivityScreen(withServerActivity(log, library.library), live, onStop = { RelayService.stop(activity) })
             Tab.SETUP -> SetupScreen(
                 ui = SetupUi(
                     serverUrl = settings.serverUrl,

@@ -139,6 +139,7 @@ fun BooksScreen(
     onRefresh: () -> Unit,
     onOpenSetup: () -> Unit,
     now: Long = System.currentTimeMillis(),
+    onStop: (() -> Unit)? = null,
 ) {
     val library = state.library
     val shown = remember(library, filter, query, sort) { library?.shown(filter, query, sort).orEmpty() }
@@ -174,7 +175,7 @@ fun BooksScreen(
         }
         item { ShelfCard(library, onMode, now) }
         // The reader fixes its list when a sync starts, so a pick made now would otherwise look ignored.
-        if (live != null) item { LiveCard(live, "Changes to your picks apply to the next Sync Books, not the one running.") }
+        if (live != null) item { LiveCard(live, "Changes to your picks apply to the next Sync Books, not the one running.", onStop) }
         item {
             OutlinedTextField(
                 query, onQuery, Modifier.fillMaxWidth(),
@@ -343,10 +344,10 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
 // ------------------------------------------------------------------------------------- Activity
 
 @Composable
-fun ActivityScreen(entries: List<SyncLog.Entry>, live: Live?, now: Long = System.currentTimeMillis()) {
+fun ActivityScreen(entries: List<SyncLog.Entry>, live: Live?, now: Long = System.currentTimeMillis(), onStop: (() -> Unit)? = null) {
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         item { ScreenTitle("Activity") }
-        if (live != null) item { LiveCard(live) }
+        if (live != null) item { LiveCard(live, onStop = onStop) }
         if (entries.isEmpty()) {
             item {
                 Text(
@@ -491,7 +492,7 @@ private fun ScreenTitle(title: String, action: @Composable () -> Unit = {}) {
 }
 
 @Composable
-private fun LiveCard(live: Live, note: String? = null) {
+private fun LiveCard(live: Live, note: String? = null, onStop: (() -> Unit)? = null) {
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val title = live.title
@@ -512,6 +513,8 @@ private fun LiveCard(live: Live, note: String? = null) {
                 }
             }
             if (note != null) Text(note, style = MaterialTheme.typography.bodySmall)
+            // The reader ignores Back and Power during a Bluetooth sync, so this is the way out.
+            if (onStop != null) OutlinedButton(onClick = onStop) { Text("Stop") }
         }
     }
 }

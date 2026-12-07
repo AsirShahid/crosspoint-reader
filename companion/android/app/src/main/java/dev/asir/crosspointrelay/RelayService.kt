@@ -17,6 +17,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.os.IBinder
 import android.os.ParcelUuid
 import android.os.SystemClock
@@ -39,6 +40,19 @@ class RelayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            // Cancelling drops the Bluetooth link (RelaySession closes the GATT in its finally). The
+            // reader keeps advertising on its summary screen, so hold off before any new session.
+            val running = job?.isActive == true
+            job?.cancel()
+            job = null
+            RelayStatus.set(null)
+            lastFinishedAt = SystemClock.elapsedRealtime() + STOP_HOLD_MS - COOLDOWN_MS
+            if (running) SyncLog.add(false, "Stopped from the phone")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startForeground(
             NOTIFICATION_ID, notification(getString(R.string.syncing_with_reader)),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
@@ -101,13 +115,24 @@ class RelayService : Service() {
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             .setOngoing(true)
+            .addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, R.drawable.ic_stat_sync), "Stop",
+                    PendingIntent.getService(
+                        this, 2, Intent(this, RelayService::class.java).setAction(ACTION_STOP),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    ),
+                ).build(),
+            )
             .build()
 
     companion object {
         private const val NOTIFICATION_ID = 1
         private const val EXTRA_ADDRESS = "address"
         private const val EXTRA_REASON = "reason"
+        private const val ACTION_STOP = "dev.asir.crosspointrelay.STOP"
         private const val COOLDOWN_MS = 15_000L
+        private const val STOP_HOLD_MS = 60_000L
         // A backstop, not a budget: a session ends when the reader says bye, goes quiet for a minute
         // or drops the link. This was two minutes, which cut off any book that took longer to send.
         private const val SESSION_LIMIT_MS = 4 * 3_600_000L
@@ -119,6 +144,11 @@ class RelayService : Service() {
                 .putExtra(EXTRA_REASON, reason)
             runCatching { context.startForegroundService(intent) }
                 .onFailure { SyncLog.add(false, "Could not start the relay ($reason): ${it.javaClass.simpleName}") }
+        }
+
+        /** Ends the running session. Safe when none is running. */
+        fun stop(context: Context) {
+            runCatching { context.startService(Intent(context, RelayService::class.java).setAction(ACTION_STOP)) }
         }
 
         fun hasConnectPermission(context: Context) =
