@@ -24,9 +24,9 @@ code paths unchanged; only the transport differs.
 
 1. Flash the fork's `crosspoint-<version>-x4pro.bin` (later updates arrive through Settings > Check for
    updates, which this fork points at its own releases).
-2. Reader: Settings > KOReader Sync > **Sync Connection: Phone (Bluetooth)**. Server Type, Document
-   Matching and Send Metadata keep their meaning. Username and password on the reader are not used in this
-   mode.
+2. Reader: Settings > Connectivity > **CrossPoint Sync** > **Sync Connection: Phone (Bluetooth)**. Server
+   Type, Document Matching and Send Metadata keep their meaning. Username and password on the reader are
+   not used in this mode.
 3. Phone: install CrossPoint Relay, enter the server URL and login, **Save and check**.
 4. Reader: open a book, choose **Sync Progress**. While it shows *Waiting for phone*, tap **Pair reader** in
    the app and pick *CrossPoint*. The first sync runs right after pairing.
