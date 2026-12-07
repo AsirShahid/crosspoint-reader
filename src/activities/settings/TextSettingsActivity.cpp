@@ -62,9 +62,12 @@ constexpr StrId CHARACTER_SPACING_IDS[] = {StrId::STR_SPACING_MINUS_2, StrId::ST
                                            StrId::STR_SPACING_PLUS_2};
 constexpr StrId ALIGNMENT_IDS[] = {StrId::STR_JUSTIFY, StrId::STR_ALIGN_LEFT, StrId::STR_CENTER, StrId::STR_ALIGN_RIGHT,
                                    StrId::STR_BOOK_S_STYLE};
-constexpr int MARGIN_MIN = CrossPointSettings::SCREEN_MARGIN_MIN;
-constexpr int MARGIN_MAX = CrossPointSettings::SCREEN_MARGIN_MAX;
-constexpr int MARGIN_STEP = CrossPointSettings::SCREEN_MARGIN_STEP;
+// 2 and 3 sit between 0 and 5 for fine control near the bezel; above 5 the steps are the usual 5.
+constexpr int MARGIN_OPTIONS[] = {0, 2, 3, 5, 10, 15, 20, 25, 30, 35, 40};
+constexpr int MARGIN_OPTION_COUNT = static_cast<int>(std::size(MARGIN_OPTIONS));
+static_assert(MARGIN_OPTIONS[0] == CrossPointSettings::SCREEN_MARGIN_MIN, "first margin option is the floor");
+static_assert(MARGIN_OPTIONS[MARGIN_OPTION_COUNT - 1] == CrossPointSettings::SCREEN_MARGIN_MAX,
+              "last margin option is the ceiling");
 constexpr int WORD_SPACING_MIN = CrossPointSettings::WORD_SPACING_MIN;
 constexpr int WORD_SPACING_MAX = CrossPointSettings::WORD_SPACING_MAX;
 constexpr int WORD_SPACING_STEP = CrossPointSettings::WORD_SPACING_STEP;
@@ -455,11 +458,15 @@ void TextSettingsActivity::confirmLayoutRow(int row) {
       break;
     case LayoutRow::ScreenMargin: {
       std::vector<std::string> options;
-      options.reserve((MARGIN_MAX - MARGIN_MIN) / MARGIN_STEP + 1);
-      for (int m = MARGIN_MIN; m <= MARGIN_MAX; m += MARGIN_STEP) options.push_back(std::to_string(m));
-      const int cur = (std::clamp<int>(SETTINGS.screenMargin, MARGIN_MIN, MARGIN_MAX) - MARGIN_MIN) / MARGIN_STEP;
+      options.reserve(MARGIN_OPTION_COUNT);
+      for (const int m : MARGIN_OPTIONS) options.push_back(std::to_string(m));
+      // A saved value not in the table (an older build, the web page) selects the nearest option at or below it.
+      int cur = 0;
+      for (int i = 0; i < MARGIN_OPTION_COUNT; i++) {
+        if (MARGIN_OPTIONS[i] <= SETTINGS.screenMargin) cur = i;
+      }
       optionPopup_.show(StrId::STR_SCREEN_MARGIN, options, cur, [](int idx) {
-        SETTINGS.screenMargin = static_cast<uint8_t>(MARGIN_MIN + idx * MARGIN_STEP);
+        SETTINGS.screenMargin = static_cast<uint8_t>(MARGIN_OPTIONS[std::clamp(idx, 0, MARGIN_OPTION_COUNT - 1)]);
         SETTINGS.saveToFile();
       });
       requestUpdate();
