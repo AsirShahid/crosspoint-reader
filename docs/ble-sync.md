@@ -22,8 +22,8 @@ code paths unchanged; only the transport differs.
 
 ## Setup
 
-1. Flash the fork's `crosspoint-<version>-x4pro.bin` (later updates arrive through Settings > Check for
-   updates, which this fork points at its own releases).
+1. Flash the fork's `crosspoint-<version>-x4pro.bin` (later updates arrive through Settings > System > Check for
+   Updates, which this fork points at its own releases).
 2. Reader: Settings > Connectivity > **CrossPoint Sync** > **Sync Connection: Phone (Bluetooth)**. Server
    Type, Document Matching and Send Metadata keep their meaning. Username and password on the reader are
    not used in this mode.
