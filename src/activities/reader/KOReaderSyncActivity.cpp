@@ -6,6 +6,7 @@
 #include <Logging.h>
 #include <TrustedTime.h>
 #include <WiFi.h>
+#include <esp_mac.h>
 #include <esp_wifi.h>
 
 #include <algorithm>
@@ -19,6 +20,7 @@
 #include "ProgressComparison.h"
 #include "ReaderUtils.h"
 #include "SilentRestart.h"
+#include "WifiCredentialStore.h"
 #include "activities/ActivityManager.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "components/UITheme.h"
@@ -110,6 +112,11 @@ bool KOReaderSyncActivity::smartSyncEnabled() const {
 void KOReaderSyncActivity::markAutoReturn() { autoReturnAt = millis() + AUTO_RETURN_DELAY_MS; }
 
 void KOReaderSyncActivity::completeAlreadySynced() {
+  // Sync On Book Open has nothing to report here: no extra screen between the reader and the book.
+  if (autoSync) {
+    returnToReader();
+    return;
+  }
   {
     RenderLock lock(*this);
     state = SYNC_COMPLETE;
@@ -134,6 +141,131 @@ void KOReaderSyncActivity::onWifiSelectionComplete(const bool success) {
   LOG_DBG("KOSync", "WiFi sleep disabled for sync");
 
   beginSync();
+}
+
+// Sync On Book Open over WiFi. The Wi-Fi Networks screen is for someone choosing a network: with no
+// saved network in range it stops on its list until Back, which is no way to open a book. Here the
+// saved networks are tried and, failing that, the book opens. Everything happens in loop(), so
+// leaving for the reader never runs inside onEnter().
+void KOReaderSyncActivity::startQuietWifi() {
+  quietWifiStarted = false;
+  {
+    RenderLock lock(*this);
+    state = JOINING_WIFI;
+    statusMessage = tr(STR_CONNECTING_SAVED_WIFI);
+  }
+  requestUpdate(true);
+}
+
+void KOReaderSyncActivity::tickQuietWifi() {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    LOG_INF("KOSync", "Sync On Book Open: WiFi join stopped with Back");
+    returnToReader();
+    return;
+  }
+
+  if (!quietWifiStarted) {
+    quietWifiStarted = true;
+    {
+      // SD access; this can be the first WiFi use since boot.
+      RenderLock lock(*this);
+      WIFI_STORE.loadFromFile();
+    }
+    const size_t saved = WIFI_STORE.getCredentialCount();
+    std::string only;
+    if (saved == 1) {
+      if (const auto ssid = WIFI_STORE.getSsidAt(0)) only = *ssid;
+    }
+    actOnQuietWifi(quietWifi.start(millis(), saved, only));
+    return;
+  }
+
+  if (quietWifi.scanning()) {
+    const int16_t found = WiFi.scanComplete();
+    QuietWifiJoin::Scan scan = QuietWifiJoin::Scan::Running;
+    std::vector<QuietWifiJoin::Seen> savedInRange;
+    if (found == WIFI_SCAN_FAILED) {
+      scan = QuietWifiJoin::Scan::Failed;
+    } else if (found >= 0) {
+      scan = QuietWifiJoin::Scan::Done;
+      for (int16_t i = 0; i < found; i++) {
+        const std::string ssid = WiFi.SSID(i).c_str();
+        if (!ssid.empty() && WIFI_STORE.hasSavedCredential(ssid)) savedInRange.push_back({ssid, WiFi.RSSI(i)});
+      }
+      WiFi.scanDelete();
+    }
+    actOnQuietWifi(quietWifi.scanned(millis(), scan, savedInRange, WIFI_STORE.getLastConnectedSsid()));
+    return;
+  }
+
+  if (quietWifi.joining()) {
+    const wl_status_t status = WiFi.status();
+    // The same two statuses the Wi-Fi Networks screen reads as a refusal.
+    const QuietWifiJoin::Link link = status == WL_CONNECTED ? QuietWifiJoin::Link::Up
+                                     : (status == WL_CONNECT_FAILED || status == WL_NO_SSID_AVAIL)
+                                         ? QuietWifiJoin::Link::Refused
+                                         : QuietWifiJoin::Link::Pending;
+    actOnQuietWifi(quietWifi.linked(millis(), link));
+  }
+}
+
+void KOReaderSyncActivity::actOnQuietWifi(const QuietWifiJoin::Action action) {
+  switch (action) {
+    case QuietWifiJoin::Action::Wait:
+      return;
+    case QuietWifiJoin::Action::Scan:
+      // From here the radio has been on, so leaving restarts the reader as after any WiFi use.
+      wifiActivated = true;
+      WiFi.persistent(false);
+      WiFi.mode(WIFI_STA);
+      WiFi.disconnect();
+      delay(100);
+      WiFi.scanNetworks(true);  // async; tickQuietWifi() reads the result
+      return;
+    case QuietWifiJoin::Action::Join: {
+      wifiActivated = true;
+      const auto credential = WIFI_STORE.findCredential(quietWifi.target());
+      if (!credential) {
+        actOnQuietWifi(quietWifi.linked(millis(), QuietWifiJoin::Link::Refused));
+        return;
+      }
+      LOG_INF("KOSync", "Sync On Book Open: joining %s", credential->ssid.c_str());
+      // The same preparation as the Wi-Fi Networks screen's connect: no SDK-stored network, a clean
+      // station state, the strongest access point of a network that has several, and our hostname.
+      WiFi.persistent(false);
+      WiFi.mode(WIFI_STA);
+      WiFi.disconnect(true, true);
+      delay(100);
+      WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+      WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+      uint8_t mac[6] = {};
+      if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) {
+        char hostname[sizeof("CrossPoint-Reader-") + 12];
+        snprintf(hostname, sizeof(hostname), "CrossPoint-Reader-%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2],
+                 mac[3], mac[4], mac[5]);
+        WiFi.setHostname(hostname);
+      }
+      if (credential->password.empty()) {
+        WiFi.begin(credential->ssid.c_str());
+      } else {
+        WiFi.begin(credential->ssid.c_str(), credential->password.c_str());
+      }
+      return;
+    }
+    case QuietWifiJoin::Action::Connected:
+      LOG_INF("KOSync", "Sync On Book Open: on %s", quietWifi.target().c_str());
+      trustedtime::startSync();  // every station join snaps the clock floor (non-blocking)
+      {
+        RenderLock lock(*this);
+        WIFI_STORE.setLastConnectedSsid(quietWifi.target());  // writes only when it changed
+      }
+      onWifiSelectionComplete(true);
+      return;
+    case QuietWifiJoin::Action::GiveUp:
+      LOG_INF("KOSync", "Sync On Book Open: no saved WiFi answered; opening the book");
+      returnToReader();
+      return;
+  }
 }
 
 void KOReaderSyncActivity::startBluetooth() {
@@ -366,6 +498,12 @@ void KOReaderSyncActivity::performUpload() {
     return;
   }
 
+  // As completeAlreadySynced(): an automatic sync that went through says nothing.
+  if (autoSync) {
+    returnToReader();
+    return;
+  }
+
   {
     RenderLock lock(*this);
     state = UPLOAD_COMPLETE;
@@ -391,6 +529,13 @@ void KOReaderSyncActivity::onEnter() {
 
   if (!pluginEventsOnly && KOREADER_STORE.usesBluetooth()) {
     startBluetooth();
+    return;
+  }
+
+  // Sync On Book Open: nobody chose to sync, so nobody is asked to choose a network. wifiActivated
+  // stays false until the radio is actually started.
+  if (autoSync && WiFi.status() != WL_CONNECTED) {
+    startQuietWifi();
     return;
   }
 
@@ -626,6 +771,14 @@ void KOReaderSyncActivity::render(RenderLock&&) {
     return;
   }
 
+  if (state == JOINING_WIFI) {
+    UITheme::drawCenteredText(renderer, screen, UI_10_FONT_ID, top, statusMessage.c_str(), true, EpdFontFamily::BOLD);
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    renderer.displayBuffer();
+    return;
+  }
+
   if (state == CONNECTING && bluetoothActive) {
     UITheme::drawCenteredText(renderer, screen, UI_10_FONT_ID, top, statusMessage.c_str(), true, EpdFontFamily::BOLD);
     UITheme::drawCenteredText(renderer, screen, UI_10_FONT_ID, top + 40, tr(STR_PHONE_SYNC_HINT));
@@ -679,6 +832,11 @@ void KOReaderSyncActivity::render(RenderLock&&) {
 }
 
 void KOReaderSyncActivity::loop() {
+  if (state == JOINING_WIFI) {
+    tickQuietWifi();
+    return;
+  }
+
   if (state == CONNECTING && bluetoothActive) {
     if (bleSyncLink::ready()) {
       LOG_DBG("KOSync", "Phone ready, starting sync");

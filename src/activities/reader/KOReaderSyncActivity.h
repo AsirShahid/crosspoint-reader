@@ -9,6 +9,7 @@
 #include "ProgressMapper.h"
 #include "activities/Activity.h"
 #include "components/UiAppHost.h"
+#include "network/QuietWifiJoin.h"
 
 /**
  * Activity for syncing reading progress with KOReader sync server.
@@ -31,7 +32,9 @@ class KOReaderSyncActivity final : public Activity, private UiAppHost {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
-  bool preventAutoSleep() override { return state == CONNECTING || state == SYNCING || state == UPLOADING; }
+  bool preventAutoSleep() override {
+    return state == CONNECTING || state == JOINING_WIFI || state == SYNCING || state == UPLOADING;
+  }
   // Waiting for the phone: poll every pass so its hello is answered at once.
   bool skipLoopDelay() override { return bluetoothActive && state == CONNECTING; }
 
@@ -46,7 +49,8 @@ class KOReaderSyncActivity final : public Activity, private UiAppHost {
     SYNC_COMPLETE,
     NO_REMOTE_PROGRESS,
     SYNC_FAILED,
-    NO_CREDENTIALS
+    NO_CREDENTIALS,
+    JOINING_WIFI  // Sync On Book Open joining a saved network by itself (QuietWifiJoin)
   };
 
   std::shared_ptr<Epub> epub;  // null until lazy-loaded after TLS in performSync()
@@ -90,6 +94,14 @@ class KOReaderSyncActivity final : public Activity, private UiAppHost {
   unsigned long phoneDeadline = 0;
   static constexpr unsigned long PHONE_WAIT_MS = 45000;
   static constexpr unsigned long AUTO_PHONE_WAIT_MS = 10000;
+
+  // Sync On Book Open over WiFi: nobody asked for this sync, so nobody is shown the Wi-Fi Networks
+  // screen. A saved network in range is joined; otherwise the book opens.
+  QuietWifiJoin quietWifi;
+  bool quietWifiStarted = false;
+  void startQuietWifi();
+  void tickQuietWifi();
+  void actOnQuietWifi(QuietWifiJoin::Action action);
 
   void onWifiSelectionComplete(bool success);
   void startBluetooth();
