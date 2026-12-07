@@ -184,7 +184,9 @@ void KOReaderSyncActivity::performSync() {
   // One status line covers the whole exchange: rendering is locked on C3 while it runs.
   {
     RenderLock lock(*this);
-    statusMessage = KOREADER_STORE.getSyncClippings() ? tr(STR_SYNCING_CLIPPINGS) : tr(STR_FETCH_PROGRESS);
+    // Only a WiFi manual sync carries clippings; say so only then.
+    statusMessage = (KOREADER_STORE.getSyncClippings() && !autoSync && !bluetoothActive) ? tr(STR_SYNCING_CLIPPINGS)
+                                                                                         : tr(STR_FETCH_PROGRESS);
   }
   requestUpdateAndWait();
 
@@ -194,7 +196,7 @@ void KOReaderSyncActivity::performSync() {
     RenderLock lock;
     GfxRenderer::FrameBufferLoan loan(renderer);
 #endif
-    pull = syncEngine::pull(epubPath, smartSyncEnabled());
+    pull = syncEngine::pull(epubPath, smartSyncEnabled(), autoSync);
   }
   documentHash = pull.documentHash;
   if (documentHash.empty() || !pull.extensionsSynced) {

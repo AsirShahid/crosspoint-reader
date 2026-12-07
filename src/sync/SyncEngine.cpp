@@ -19,7 +19,10 @@ std::string documentIdFor(const std::string& bookPath, const DocumentMatchMethod
 }
 
 // Returns false only when clipping sync is enabled and failed.
-bool syncExtensions(const std::string& bookPath, const std::string& documentHash) {
+bool syncExtensions(const std::string& bookPath, const std::string& documentHash, const bool progressOnly) {
+  // Sync On Book Open blocks the reader behind a sync screen, so it carries progress only. Clippings,
+  // bookmarks and sessions go with a manual sync and with sleep, where the wait costs nothing.
+  if (progressOnly) return true;
   // The phone relays progress only; bookmarks, clippings and sessions wait for a WiFi sync.
   if (KOREADER_STORE.usesBluetooth()) {
     LOG_INF("SYNC", "Extensions skipped: Bluetooth sync relays progress only");
@@ -55,13 +58,13 @@ std::string syncEngine::documentId(const std::string& bookPath) {
   return documentIdFor(bookPath, KOREADER_STORE.getMatchMethod());
 }
 
-syncEngine::Pull syncEngine::pull(const std::string& bookPath, const bool smartSync) {
+syncEngine::Pull syncEngine::pull(const std::string& bookPath, const bool smartSync, const bool progressOnly) {
   Pull pull;
   const DocumentMatchMethod method = KOREADER_STORE.getMatchMethod();
   pull.documentHash = documentIdFor(bookPath, method);
   if (pull.documentHash.empty()) return pull;
 
-  pull.extensionsSynced = syncExtensions(bookPath, pull.documentHash);
+  pull.extensionsSynced = syncExtensions(bookPath, pull.documentHash, progressOnly);
   if (!pull.extensionsSynced) return pull;
 
   pull.result = KOReaderSyncClient::getProgress(pull.documentHash, pull.remote);

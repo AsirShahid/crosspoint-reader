@@ -34,7 +34,8 @@ struct Pull {
 // Syncs the extensions, then fetches remote progress. Bookmarks and reading
 // sessions are best effort; what was not sent stays queued on the SD card.
 // C3 callers hold a FrameBufferLoan with rendering locked until this returns.
-Pull pull(const std::string& bookPath, bool smartSync);
+// progressOnly skips the extensions (Sync On Book Open: nothing but the position should hold the reader up).
+Pull pull(const std::string& bookPath, bool smartSync, bool progressOnly = false);
 
 // Uploads the position the user or smart sync chose.
 KOReaderSyncClient::Error push(const KOReaderProgress& progress);
