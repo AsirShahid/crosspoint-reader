@@ -60,6 +60,7 @@
 #include "platform/UsbSerialJtagHandoff.h"
 #include "sync/BleSyncLink.h"
 #include "sync/SyncEngine.h"
+#include "util/ButtonComboInput.h"
 #include "util/ButtonNavigator.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenshotUtil.h"
@@ -1038,6 +1039,26 @@ static bool parseSerialNumber(const char* start, const char* end, long& value) {
 }
 #endif
 
+// The one-frame action a button shortcut stands for. Take screenshot is not here: loop() runs it itself.
+static HomeButtonAction buttonComboAction(const uint8_t action) {
+  switch (action) {
+    case CrossPointSettings::COMBO_REFRESH:
+      return HomeButtonAction::Refresh;
+    case CrossPointSettings::COMBO_FRONTLIGHT:
+      return HomeButtonAction::ToggleFrontlight;
+    case CrossPointSettings::COMBO_BOOKMARK:
+      return HomeButtonAction::Bookmark;
+    case CrossPointSettings::COMBO_SYNC:
+      return HomeButtonAction::Sync;
+    case CrossPointSettings::COMBO_READER_MENU:
+      return HomeButtonAction::ReaderMenu;
+    case CrossPointSettings::COMBO_FOOTNOTES:
+      return HomeButtonAction::Footnotes;
+    default:
+      return HomeButtonAction::Ignore;
+  }
+}
+
 void loop() {
   static unsigned long maxLoopDuration = 0;
   const unsigned long loopStartTime = millis();
@@ -1198,32 +1219,31 @@ void loop() {
     powerManager.setPowerSaving(false);  // Restore normal CPU frequency on user activity
   }
 
-  static bool screenshotButtonsReleased = true;
-  static bool screenshotComboActive = false;
-  if (gpio.isPressed(HalGPIO::BTN_POWER) && gpio.isPressed(HalGPIO::BTN_DOWN)) {
-    mappedInputManager.resetPowerButtonInput();
-    screenshotComboActive = true;
-    if (screenshotButtonsReleased) {
-      screenshotButtonsReleased = false;
-      mappedInputManager.consumePowerGesture();
-      {
-        RenderLock lock;
-        ScreenshotUtil::takeScreenshot(renderer);
-      }
+  // Two-button shortcuts: Power held with a side button, each doing what Settings > Controls >
+  // Power button assigns it. A shortcut set to Ignore is not a shortcut: the two buttons then behave
+  // as they would on their own.
+  static ButtonComboInput buttonCombo;
+  ButtonComboInput::Frame comboFrame;
+  comboFrame.power = gpio.isPressed(HalGPIO::BTN_POWER);
+  comboFrame.up = gpio.isPressed(HalGPIO::BTN_UP);
+  comboFrame.down = gpio.isPressed(HalGPIO::BTN_DOWN);
+  comboFrame.released = gpio.wasReleased(HalGPIO::BTN_POWER) || gpio.wasReleased(HalGPIO::BTN_UP) ||
+                        gpio.wasReleased(HalGPIO::BTN_DOWN);
+  const auto combo = buttonCombo.update(millis(), comboFrame, SETTINGS.comboPwrUp, SETTINGS.comboPwrDown);
+  if (combo.active) mappedInputManager.resetPowerButtonInput();
+  if (combo.started != CrossPointSettings::COMBO_IGNORE) {
+    mappedInputManager.consumePowerGesture();
+    if (combo.started == CrossPointSettings::COMBO_SCREENSHOT) {
+      RenderLock lock;
+      ScreenshotUtil::takeScreenshot(renderer);
     }
-    return;
   }
-  if (screenshotComboActive) {
-    mappedInputManager.resetPowerButtonInput();
-    if (gpio.isPressed(HalGPIO::BTN_POWER)) return;
-    if (gpio.wasReleased(HalGPIO::BTN_POWER)) {
-      screenshotButtonsReleased = true;
-      screenshotComboActive = false;
-      return;
-    }
-    screenshotButtonsReleased = true;
-    screenshotComboActive = false;
+  // Everything but the screenshot runs once the buttons are up: while they are held this function
+  // returns early, so the screen that should act would never see the action.
+  if (combo.finished != CrossPointSettings::COMBO_IGNORE && combo.finished != CrossPointSettings::COMBO_SCREENSHOT) {
+    mappedInputManager.queueAction(buttonComboAction(combo.finished));
   }
+  if (combo.swallow) return;
 
   if (mappedInputManager.wasPowerReleaseConsumed()) {
     mappedInputManager.resetPowerButtonInput();

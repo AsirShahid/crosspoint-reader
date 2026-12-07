@@ -279,6 +279,41 @@ inline SettingInfo buildDoublePowerButtonSetting() {
       "doublePwrBtn", StrId::STR_CAT_CONTROLS);
 }
 
+// Power + a side button. Same shape as the power-click rows: the menu order is not the stored order,
+// and Frontlight is only offered where there is one.
+inline std::vector<ShortPowerButtonOption> buttonComboOptions() {
+  std::vector<ShortPowerButtonOption> options = {{StrId::STR_IGNORE, CrossPointSettings::COMBO_IGNORE},
+                                                 {StrId::STR_SCREENSHOT_BUTTON, CrossPointSettings::COMBO_SCREENSHOT},
+                                                 {StrId::STR_FORCE_REFRESH, CrossPointSettings::COMBO_REFRESH}};
+  options.reserve(CrossPointSettings::COMBO_ACTION_COUNT);
+  if (Frontlight.present()) options.push_back({StrId::STR_FRONTLIGHT, CrossPointSettings::COMBO_FRONTLIGHT});
+  options.push_back({StrId::STR_BOOKMARK_OPTION, CrossPointSettings::COMBO_BOOKMARK});
+  options.push_back({StrId::STR_KOSYNC, CrossPointSettings::COMBO_SYNC});
+  options.push_back({StrId::STR_READER_MENU, CrossPointSettings::COMBO_READER_MENU});
+  options.push_back({StrId::STR_FOOTNOTES, CrossPointSettings::COMBO_FOOTNOTES});
+  return options;
+}
+
+inline SettingInfo buildButtonComboSetting(const StrId label, uint8_t CrossPointSettings::* field, const char* key) {
+  std::vector<StrId> labels;
+  labels.reserve(CrossPointSettings::COMBO_ACTION_COUNT);
+  for (const auto& option : buttonComboOptions()) labels.push_back(option.label);
+  return SettingInfo::DynamicEnum(
+      label, std::move(labels),
+      [field]() -> uint8_t {
+        const auto options = buttonComboOptions();
+        for (size_t i = 0; i < options.size(); ++i) {
+          if (options[i].value == SETTINGS.*field) return static_cast<uint8_t>(i);
+        }
+        return 0;
+      },
+      [field](uint8_t value) {
+        const auto options = buttonComboOptions();
+        SETTINGS.*field = value < options.size() ? options[value].value : CrossPointSettings::COMBO_IGNORE;
+      },
+      key, StrId::STR_CAT_CONTROLS);
+}
+
 inline std::vector<StrId> homeThemeValues() {
   static constexpr StrId VALUES[] = {StrId::STR_THEME_CLASSIC, StrId::STR_THEME_LYRA, StrId::STR_THEME_LYRA_EXTENDED,
                                      StrId::STR_THEME_ROUNDEDRAFF, StrId::STR_THEME_COVER_GRID};

@@ -69,6 +69,7 @@ Button layout can be customized in the **[Controls Settings](#363-controls)**.
 ### Taking a Screenshot
 
 When the Power button and the lower side button (Side Down) are pressed at the same time, it will take a screenshot and save it in the folder `screenshots/`.
+This shortcut can be reassigned or turned off, and a second one (Power and the upper side button) can be given an action, in **Settings → Controls → Power button** (see the [Controls guide](docs/controls.md)).
 
 Alternatively, while reading a book, press the **Confirm** button to open the reader menu and select **Take screenshot**.
 

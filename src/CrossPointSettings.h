@@ -306,6 +306,21 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Power double click (see hasPowerDoubleClick()); Ignore disables the
   // single-click delay.
   uint8_t doublePwrBtn = defaultDoublePwrBtn();
+  // Two-button shortcuts: Power held with a side button (main.cpp). Persisted by index: append only.
+  enum COMBO_ACTION {
+    COMBO_IGNORE = 0,
+    COMBO_SCREENSHOT = 1,
+    COMBO_REFRESH = 2,
+    COMBO_FRONTLIGHT = 3,
+    COMBO_BOOKMARK = 4,
+    COMBO_SYNC = 5,
+    COMBO_READER_MENU = 6,
+    COMBO_FOOTNOTES = 7,
+    COMBO_ACTION_COUNT
+  };
+  uint8_t comboPwrUp = COMBO_IGNORE;
+  // The screenshot shortcut the firmware always had; now it can be reassigned or turned off.
+  uint8_t comboPwrDown = COMBO_SCREENSHOT;
   uint8_t homeButtonTapAction = static_cast<uint8_t>(HomeButtonAction::Home);
   uint8_t homeButtonDoubleTapAction = static_cast<uint8_t>(HomeButtonAction::ToggleFrontlight);
   uint8_t homeButtonLongPressAction = static_cast<uint8_t>(HomeButtonAction::ReaderMenu);

@@ -4,7 +4,8 @@ Open **Settings → Controls** to configure buttons and touch input. The availab
 options depend on the device.
 
 - **Home button gestures** opens the existing gesture assignments.
-- **Power button** contains **Short click** and **Double click**.
+- **Power button** contains **Short click**, **Double click**, and the two button shortcuts
+  **Power + Side Up** and **Power + Side Down**.
 - **Front buttons** contains remapping, orientation, Back behavior, and the two
   long-press settings at the bottom.
 - **Side buttons** contains the reader layout, orientation, and page-turn long press.
@@ -24,6 +25,14 @@ click waits up to half a second before its action runs. A double click runs only
 its assigned action. Set Double click to **Ignore** to remove this wait.
 Reader actions such as page turn and footnotes apply while reading. Sleep,
 screen refresh, Confirm, and the frontlight retain their usual behavior.
+
+**Power + Side Up** and **Power + Side Down** are two-button shortcuts: hold Power and press the
+upper or lower side button. Each can be set to Ignore, Take screenshot, Refresh Screen, Frontlight
+(on devices that have one), Bookmark, CrossPoint Sync, Reader Menu, or Links and Footnotes.
+Power + Side Down defaults to Take screenshot and Power + Side Up to Ignore. A screenshot is taken at
+once; the other actions run when the buttons are released. Bookmark, CrossPoint Sync, Reader Menu,
+and Links and Footnotes apply while reading. A shortcut set to Ignore does nothing special: the two
+buttons behave as they do on their own.
 
 On X4 Pro, set **Home button gestures → Tap → Browse Files** to return from
 a reading page to the folder containing the current book. You can also assign
