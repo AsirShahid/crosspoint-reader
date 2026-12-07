@@ -3,6 +3,7 @@ package dev.asir.crosspointrelay
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.bluetooth.BluetoothManager
@@ -62,9 +63,24 @@ class RelayService : Service() {
         job = scope.launch {
             val manager = getSystemService(BluetoothManager::class.java)
             val device = manager.adapter.getRemoteDevice(address)
+            // The notification names the book being sent and how far along it is.
+            val progress = launch {
+                var shown = ""
+                RelayStatus.live.collect { live ->
+                    val text = live?.title?.let { title ->
+                        val total = live.totalBytes
+                        if (total != null && total > 0) "Sending $title, ${live.sentBytes * 100 / total}%" else "Sending $title"
+                    } ?: getString(R.string.syncing_with_reader)
+                    if (text != shown) {
+                        shown = text
+                        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text))
+                    }
+                }
+            }
             val outcome = withTimeoutOrNull(SESSION_LIMIT_MS) {
-                RelaySession(this@RelayService, device, KosyncClient(settings)) { settings.bookChoice() }.run()
-            } ?: RelaySession.Outcome(false, "Session timed out", 0)
+                RelaySession(this@RelayService, device, KosyncClient(settings)).run()
+            } ?: RelaySession.Outcome(false, "Stopped after ${SESSION_LIMIT_MS / 3_600_000} hours", 0)
+            progress.cancel()
             lastFinishedAt = SystemClock.elapsedRealtime()
             // Calls are logged one by one; only failures before any call need a line of their own.
             if (outcome.synced == 0) SyncLog.add(outcome.ok, "${outcome.summary} (via $reason)")
@@ -92,7 +108,9 @@ class RelayService : Service() {
         private const val EXTRA_ADDRESS = "address"
         private const val EXTRA_REASON = "reason"
         private const val COOLDOWN_MS = 15_000L
-        private const val SESSION_LIMIT_MS = 120_000L
+        // A backstop, not a budget: a session ends when the reader says bye, goes quiet for a minute
+        // or drops the link. This was two minutes, which cut off any book that took longer to send.
+        private const val SESSION_LIMIT_MS = 4 * 3_600_000L
         @Volatile private var lastFinishedAt = -COOLDOWN_MS
 
         fun start(context: Context, address: String?, reason: String) {

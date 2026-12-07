@@ -66,24 +66,29 @@ class KosyncClient(private val settings: Login) {
     }
 
     /**
-     * GETs the library listing (/inbox/manifest) as text, for the book picker and for answering a
-     * plan request. Only that one path is fetchable this way. status 0: server unreachable; -1: the
-     * answer was larger than [MAX_MANIFEST_BYTES]; -2: refused.
+     * One JSON call to the book service under /inbox/, as text. status 0: server unreachable;
+     * -1: the answer was larger than [MAX_MANIFEST_BYTES]. Only the fixed paths below go through
+     * here; nothing the reader sends chooses the path.
      */
-    suspend fun fetchManifest(): Pair<Int, String?> = withContext(Dispatchers.IO) {
-        if (!settings.hasLogin) return@withContext 401 to null
-        try {
-            val conn = URL(settings.serverUrl + "/inbox/manifest").openConnection() as HttpURLConnection
-            conn.requestMethod = "GET"
+    private fun inbox(method: String, path: String, body: String?): Pair<Int, String?> {
+        if (!settings.hasLogin) return 401 to null
+        return try {
+            val conn = URL(settings.serverUrl + path).openConnection() as HttpURLConnection
+            conn.requestMethod = method
             conn.connectTimeout = 10_000
             conn.readTimeout = 30_000
             conn.setRequestProperty("x-auth-user", settings.username)
             conn.setRequestProperty("x-auth-key", settings.authKey)
             conn.setRequestProperty("User-Agent", "CrossPointRelay/${BuildConfig.VERSION_NAME}")
+            if (body != null) {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
             val code = conn.responseCode
             if (code !in 200..299) {
                 conn.disconnect()
-                return@withContext code to null
+                return code to null
             }
             val out = java.io.ByteArrayOutputStream()
             conn.inputStream.use { stream ->
@@ -94,7 +99,7 @@ class KosyncClient(private val settings: Login) {
                     out.write(buf, 0, n)
                     if (out.size() > MAX_MANIFEST_BYTES) {
                         conn.disconnect()
-                        return@withContext -1 to null
+                        return -1 to null
                     }
                 }
             }
@@ -103,6 +108,31 @@ class KosyncClient(private val settings: Login) {
         } catch (e: Exception) {
             0 to null
         }
+    }
+
+    /**
+     * The books the reader is meant to have (/inbox/manifest), as text, for answering the reader's
+     * plan request. The server has already narrowed it to the user's choice.
+     */
+    suspend fun fetchManifest(): Pair<Int, String?> = withContext(Dispatchers.IO) { inbox("GET", "/inbox/manifest", null) }
+
+    /** Every book with its choice and sent state, for the Books screen. */
+    suspend fun fetchLibrary(): Pair<Int, Library?> = withContext(Dispatchers.IO) {
+        val (status, text) = inbox("GET", "/inbox/library", null)
+        status to text?.let { Library.parse(it) }
+    }
+
+    /** Saves which books the reader gets. Returns the HTTP status (0: unreachable). */
+    suspend fun putShelf(mode: ShelfMode, ids: Collection<String>): Int = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("mode", if (mode == ShelfMode.PICKS) "chosen" else "all")
+            .put("ids", JSONArray(ids.toList()))
+        inbox("PUT", "/inbox/shelf", body.toString()).first
+    }
+
+    /** Tells the server a book was handed to the reader over Bluetooth, so every device sees it as sent. */
+    suspend fun reportSent(id: String, bytes: Long): Int = withContext(Dispatchers.IO) {
+        inbox("PUT", "/inbox/sent", JSONObject().put("id", id).put("bytes", bytes).toString()).first
     }
 
     /**

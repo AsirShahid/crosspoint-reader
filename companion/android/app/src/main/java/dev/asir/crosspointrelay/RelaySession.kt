@@ -24,8 +24,6 @@ class RelaySession(
     private val context: Context,
     private val device: BluetoothDevice,
     private val client: KosyncClient,
-    /** Which books the reader may be sent (protocol 3 plan). Read at each request, so a change in the app applies at once. */
-    private val bookChoice: () -> BookPlan.Choice = { BookPlan.Choice(true, emptySet()) },
 ) {
     sealed interface Op {
         data class Connection(val status: Int, val state: Int) : Op
@@ -36,6 +34,8 @@ class RelaySession(
     }
 
     data class Outcome(val ok: Boolean, val summary: String, val synced: Int)
+
+    private var booksSent = 0
 
     private val ops = Channel<Op>(Channel.UNLIMITED)
     private val messages = Channel<String?>(Channel.UNLIMITED) // null: link dropped
@@ -114,6 +114,7 @@ class RelaySession(
 
             val hello = JSONObject().put("t", "hello").put("v", Protocol.VERSION).put("app", BuildConfig.VERSION_NAME)
             if (!send(hello.toString())) return Outcome(false, "Could not greet the reader", 0)
+            RelayStatus.set(Live())
 
             var firmware = "?"
             while (true) {
@@ -122,7 +123,10 @@ class RelaySession(
                     ?: return Outcome(synced > 0, if (synced > 0) "Link ended after $synced call(s)" else "Reader went quiet", synced)
                 val msg = runCatching { JSONObject(message) }.getOrNull() ?: continue
                 when (msg.optString("t")) {
-                    "hello" -> firmware = msg.optString("fw", "?")
+                    "hello" -> {
+                        firmware = msg.optString("fw", "?")
+                        RelayStatus.update { it.copy(firmware = firmware) }
+                    }
                     "req" -> {
                         if (handleRequest(msg)) synced++
                     }
@@ -132,10 +136,15 @@ class RelaySession(
                     "plan" -> {
                         if (handlePlan(msg)) synced++
                     }
-                    "bye" -> return Outcome(true, "Synced with reader $firmware ($synced call(s))", synced)
+                    "bye" -> return Outcome(
+                        true,
+                        "Reader $firmware finished: " + (if (booksSent > 0) (if (booksSent == 1) "1 book sent" else "$booksSent books sent") else "position synced"),
+                        synced,
+                    )
                 }
             }
         } finally {
+            RelayStatus.set(null)
             gatt?.let {
                 it.disconnect()
                 it.close()
@@ -159,15 +168,19 @@ class RelaySession(
     }
 
     /**
-     * Streams one book (protocol 2): the reader asked for [msg]'s path; fetch it with the reader's
-     * inbox token and push it back in chunks as it arrives, so the book never sits in the phone's
-     * memory. The reader writes a .part file and only keeps the book when the closing "end" byte
-     * count matches, so a dropped link loses nothing. True when the book was fully delivered.
+     * Streams one file (protocol 2): the reader asked for [msg]'s path; fetch it with the sync login
+     * and push it back in chunks as it arrives, so a book never sits in the phone's memory. The
+     * reader writes a .part file and only keeps the book when the closing "end" byte count matches,
+     * so a dropped link loses nothing. True when the file was fully delivered.
      */
     private suspend fun handleGet(msg: JSONObject): Boolean {
         val id = msg.optLong("id")
         val path = msg.optString("p")
+        val bookId = bookIdOf(path)
+        val title = bookId?.let { wanted -> LibraryStore.state.value.library?.books?.firstOrNull { it.id == wanted }?.title }
+            ?: bookId?.substringAfterLast('|')?.substringBeforeLast('.')
         var offset = 0L
+        var shownAt = 0L
         val startedAt = System.currentTimeMillis()
         var accepted = false
         var metaSent = false
@@ -179,6 +192,9 @@ class RelaySession(
                 meta.put("len", length ?: JSONObject.NULL)
                 metaSent = send(meta.toString())
                 accepted = metaSent && code in 200..299
+                if (accepted && title != null) {
+                    RelayStatus.update { it.copy(title = title, sentBytes = 0, totalBytes = length) }
+                }
             },
             onChunk = { chunk ->
                 if (!accepted) {
@@ -189,51 +205,72 @@ class RelaySession(
                         .put("d", android.util.Base64.encodeToString(chunk, android.util.Base64.NO_WRAP))
                     val sent = send(chunkMsg.toString())
                     if (sent) offset += chunk.size
+                    // The screen and the notification follow along, a few times a second at most.
+                    if (sent && title != null && offset - shownAt >= 16 * 1024) {
+                        shownAt = offset
+                        RelayStatus.update { it.copy(sentBytes = offset) }
+                    }
                     sent
                 }
             },
         )
 
+        val what = title ?: if (path == "/inbox/manifest") "the book list" else path.substringAfterLast('/')
         if (status !in 200..299 || !accepted) {
             // The reader learns the failure from "meta" when that got through; only send "err" when it
             // did not, so no unread message is left in its inbox for the next request to trip over.
             if (!metaSent) {
                 send(JSONObject().put("t", "err").put("id", id).put("s", status).toString())
             }
-            SyncLog.add(false, "Book transfer failed: HTTP $status at ${offset / 1024} KB")
+            RelayStatus.update { it.copy(title = null) }
+            val why = when (status) {
+                -1 -> "the Bluetooth link stopped"
+                0 -> "server unreachable"
+                -2 -> "the app refused the request"
+                in 200..299 -> "the reader did not accept it"
+                else -> "HTTP $status"
+            }
+            SyncLog.add(false, "Sending $what stopped at ${sizeText(offset).ifEmpty { "0 KB" }}: $why")
             return false
         }
 
         val ended = send(JSONObject().put("t", "end").put("id", id).put("n", offset).toString())
+        RelayStatus.update { it.copy(title = null) }
         val seconds = ((System.currentTimeMillis() - startedAt) / 1000).coerceAtLeast(1)
-        SyncLog.add(ended, "Sent ${path.substringAfterLast('/')} (${offset / 1024} KB in ${seconds}s)")
+        if (bookId == null) {
+            SyncLog.add(ended, "Told the reader which books it should have")
+            return ended
+        }
+        SyncLog.add(ended, "Sent $what (${sizeText(offset)} in ${durationText(seconds)})")
+        if (ended) {
+            booksSent++
+            LibraryStore.markSent(bookId)
+            // So the server, and this app after a reinstall, know the book is on the reader.
+            client.reportSent(bookId, offset)
+        }
         return ended
     }
 
     /**
-     * Answers a plan request (protocol 3): fetches the library listing, keeps only the books the
-     * user chose in the app (or all of them), and streams that manifest back with the same
-     * meta/data/end messages a book uses. The reader then diffs it against the SD card as usual.
+     * Answers a plan request (protocol 3): the books the reader is meant to have, in the shape of a
+     * manifest, streamed back with the same meta/data/end messages a book uses. The server has
+     * already narrowed the list to the user's choice; the reader diffs it against its card as usual.
      * True when the plan was delivered.
      */
     private suspend fun handlePlan(msg: JSONObject): Boolean {
         val id = msg.optLong("id")
         val (status, manifest) = client.fetchManifest()
-        val plan = manifest?.takeIf { status in 200..299 }?.let { BookPlan.build(it, bookChoice()) }
+        // build() only enforces the reader's size limits here; the choice was applied by the server.
+        val plan = manifest?.takeIf { status in 200..299 }?.let { BookPlan.build(it, BookPlan.Choice(true, emptySet())) }
         if (plan == null) {
             val failure = if (status in 200..299) -3 else status // -3: the server's answer was not a manifest
             send(JSONObject().put("t", "err").put("id", id).put("s", failure).toString())
-            SyncLog.add(false, "Book plan failed: " + if (failure == -3) "server sent no library list" else "HTTP $status")
+            SyncLog.add(false, "Could not tell the reader its books: " + if (failure == -3) "the server sent no book list" else "HTTP $status")
             return false
         }
-        val bytes = plan.toByteArray(Charsets.UTF_8)
         val count = BookPlan.entries(plan).size
-        val choice = bookChoice()
-        val sent = sendBytes(id, bytes)
-        SyncLog.add(
-            sent,
-            if (choice.sendAll) "Told the reader about all $count books" else "Told the reader about $count chosen book(s)",
-        )
+        val sent = sendBytes(id, plan.toByteArray(Charsets.UTF_8))
+        SyncLog.add(sent, "Told the reader which ${if (count == 1) "1 book" else "$count books"} it should have")
         return sent
     }
 
@@ -253,34 +290,40 @@ class RelaySession(
         return send(JSONObject().put("t", "end").put("id", id).put("n", bytes.size.toLong()).toString())
     }
 
+    private fun durationText(seconds: Long): String =
+        if (seconds < 90) "${seconds}s" else "${seconds / 60} min ${seconds % 60}s"
+
+    /** One Activity line for a relayed progress call, in the reader's terms rather than HTTP's. */
     private fun describe(method: String, body: String?, response: KosyncClient.Response): String {
-        val status = when (response.status) {
+        val problem = when (response.status) {
             0 -> "server unreachable"
-            -2 -> "refused (not a progress call)"
+            -2 -> "the app refused the request"
+            401 -> "the server refused the login"
             else -> "HTTP ${response.status}"
         }
+        val ok = response.status in 200..299
         return when (method) {
             "PUT" -> {
                 val o = body?.let { runCatching { JSONObject(it) }.getOrNull() }
                 val pct = o?.optDouble("percentage", Double.NaN) ?: Double.NaN
                 val title = o?.optJSONObject("metadata")?.optString("title").orEmpty()
-                val what = buildString {
-                    append("Uploaded ")
-                    if (!pct.isNaN()) append("%.1f%%".format(pct * 100))
-                    if (title.isNotEmpty()) append(" of ").append(title)
+                val place = buildString {
+                    append("your place")
+                    if (title.isNotEmpty()) append(" in ").append(title)
+                    if (!pct.isNaN()) append(" (%.1f%%)".format(pct * 100))
                 }
-                "$what: $status"
+                if (ok) "Saved $place" else "Could not save $place: $problem"
             }
             else -> {
                 val o = response.body as? JSONObject
                 val pct = o?.optDouble("percentage", Double.NaN) ?: Double.NaN
                 val from = o?.optString("device").orEmpty()
-                if (response.status in 200..299 && !pct.isNaN()) {
-                    "Fetched %.1f%%".format(pct * 100) + (if (from.isNotEmpty()) " (last from $from)" else "")
-                } else if (response.status == 404 || response.status == 204) {
-                    "No stored progress for this book"
+                if (ok && !pct.isNaN()) {
+                    "Gave the reader the saved place: %.1f%%".format(pct * 100) + (if (from.isNotEmpty()) ", last from $from" else "")
+                } else if (response.status == 404 || response.status == 204 || ok) {
+                    "The server has no saved place for this book yet"
                 } else {
-                    "Fetch progress: $status"
+                    "Could not look up the saved place: $problem"
                 }
             }
         }

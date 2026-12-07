@@ -53,31 +53,51 @@ headers for `/inbox/*` requests, so there is no separate token to enter. The ser
 Bearer `INBOX_TOKEN` (used by the reader's sleep-push plugin) and HTTP Basic with the sync login (used by
 the reader's own WiFi Sync Books).
 
-## Protocol 3: the phone chooses the books
+## Protocol 3: only the books meant for the reader
 
-With protocol 2 the reader asks for `/inbox/manifest`, so every Sync Books pulled the whole server
-library. Protocol 3 lets the phone decide. The app has a **Books for the reader** section: send
-everything (the default, same as before) or only the books ticked in **Choose books**.
+With protocol 2 the reader asks for `/inbox/manifest`, which used to be the whole server library.
+Which books the reader gets is now a choice kept **on the server** (`shelf.json` in the reader-inbox
+service): everything, or only the picked books. `/inbox/manifest` returns exactly that set, so a
+Wi-Fi sync and a Bluetooth sync hand the reader the same list. The choice is made in CrossPoint Relay's
+**Books** tab (`GET /inbox/library`, `PUT /inbox/shelf`).
 
 1. **Reader → phone: `{"t":"plan","id":<n>}`** — sent instead of `get /inbox/manifest` when the phone's
    hello said `"v":3` (`bleSyncLink::supportsPlan()`). It carries no path and no offset.
-2. **Phone → reader:** the same `meta`, `data` and `end` messages as a book (or `err`), whose body is a
-   manifest in exactly the shape of `/inbox/manifest` with only the chosen books. The phone fetches the
-   current library listing from the server, keeps the chosen ids in manifest order, and passes each book
-   object through untouched. An id the server no longer lists is dropped. At most 512 books and 240 KiB,
-   inside the reader's own manifest limits; a book that would overflow is left for the next sync.
-   `err` status `-3` means the server's answer was not a manifest.
+2. **Phone → reader:** the same `meta`, `data` and `end` messages as a book (or `err`), whose body is the
+   server's manifest. The phone only enforces the reader's limits on it (at most 512 books and 240 KiB; a
+   book that would overflow is left for the next sync). `err` status `-3` means the server's answer was
+   not a manifest.
 3. The reader then does what it always did with a manifest: diff against the SD card, download what is
-   missing with `get`. Nothing else changed, so a plan can only ever be smaller than the full manifest.
+   missing with `get`.
 
-"Only the books I choose" with nothing ticked sends an empty plan, so Sync Books reports up to date
-instead of falling back to the whole library. A v2 phone never sees a plan request, and a v3 phone talking
-to a v2 reader is never asked for one, so the versions mix freely.
+Picks with nothing ticked give an empty manifest, so Sync Books reports up to date instead of falling
+back to the whole library. A v2 phone never sees a plan request, and a v3 phone talking to a v2 reader is
+never asked for one, so the versions mix freely.
+
+When a book's `end` message has been written to the reader, the phone tells the server
+(`PUT /inbox/sent`). A book the reader fetches itself over Wi-Fi is recorded by the server when the
+download completes. That record is what the app shows as **Sent**. It is a record of deliveries, not an
+inventory of the card: a book deleted on the reader still reads Sent until the next sync fetches it again.
+
+## Flow control and time limits
+
+- The reader's inbox holds one message. A finished message waits (up to 5 s) for the main task to take
+  the previous one, and because the phone writes with response, that wait is what paces the phone.
+  Before 2.1.0-ble.4 a finished message overwrote an unread one and the lost chunk failed the book.
+- The reader gives up on a transfer after 90 s of silence, not after a fixed total (it was 10 minutes
+  for the whole book, which a large book could not meet).
+- The phone no longer ends a session after 2 minutes (CrossPoint Relay 0.4.0); before that, any book
+  that took longer was cut off part-way.
+- Back on the reader cancels the transfer in progress.
 
 ## Limits
 
-- BLE throughput is roughly 20-60 KB/s in practice, so a novel takes a few seconds and a large illustrated
-  book a few minutes. The reader shows the transfer in the Sync Books screen like a WiFi download.
+- Bluetooth is slow. Each frame is a write with response and chunks travel as base64 inside JSON. The one
+  real-hardware data point so far (2026-12-06, server timestamps, Pixel phone): a 60 KB book list took
+  about 17 s from request to the reader's next request, so a few KB/s. A novel is minutes and the whole
+  library is out of reach. For more than a few books put the reader on Wi-Fi or a phone hotspot. The
+  reader shows the transfer in the Sync Books screen like a Wi-Fi download.
 - The radio must stay up for the whole transfer, so Sync Books over Bluetooth is an awake, user-initiated
   action only; the sleep path still syncs progress, not books.
-- Untested on hardware at the time of writing.
+- No complete book transfer over Bluetooth has been confirmed on hardware yet. The first attempt
+  (2026-12-06, relay 0.3.0) was cut off by the phone's 2-minute session limit.
