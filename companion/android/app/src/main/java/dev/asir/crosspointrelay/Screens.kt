@@ -132,6 +132,8 @@ fun BooksScreen(
     onQuery: (String) -> Unit,
     filter: BookFilter,
     onFilter: (BookFilter) -> Unit,
+    sort: BookSort,
+    onSort: (BookSort) -> Unit,
     onMode: (ShelfMode) -> Unit,
     onPick: (ids: List<String>, picked: Boolean) -> Unit,
     onRefresh: () -> Unit,
@@ -139,7 +141,7 @@ fun BooksScreen(
     now: Long = System.currentTimeMillis(),
 ) {
     val library = state.library
-    val shown = remember(library, filter, query) { library?.shown(filter, query).orEmpty() }
+    val shown = remember(library, filter, query, sort) { library?.shown(filter, query, sort).orEmpty() }
     val picks = library?.mode == ShelfMode.PICKS
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -171,7 +173,8 @@ fun BooksScreen(
             return@LazyColumn
         }
         item { ShelfCard(library, onMode, now) }
-        if (live != null) item { LiveCard(live) }
+        // The reader fixes its list when a sync starts, so a pick made now would otherwise look ignored.
+        if (live != null) item { LiveCard(live, "Changes to your picks apply to the next Sync Books, not the one running.") }
         item {
             OutlinedTextField(
                 query, onQuery, Modifier.fillMaxWidth(),
@@ -186,12 +189,15 @@ fun BooksScreen(
             )
         }
         item {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChipRow("Show") {
                 Chip("All ${library.books.size}", filter == BookFilter.ALL) { onFilter(BookFilter.ALL) }
                 if (picks) Chip("Picked ${library.picked.size}", filter == BookFilter.PICKED) { onFilter(BookFilter.PICKED) }
                 Chip("Waiting ${library.waiting.size}", filter == BookFilter.WAITING) { onFilter(BookFilter.WAITING) }
                 Chip("Sent ${library.sent.size}", filter == BookFilter.SENT) { onFilter(BookFilter.SENT) }
             }
+        }
+        item {
+            ChipRow("Sort") { BookSort.entries.forEach { s -> Chip(s.label, sort == s) { onSort(s) } } }
         }
         // Ticking a whole search result or filter at once; with nothing narrowed, "Everything" does that.
         if (picks && shown.isNotEmpty() && (query.isNotBlank() || filter != BookFilter.ALL)) {
@@ -262,9 +268,16 @@ private fun ShelfCard(library: Library, onMode: (ShelfMode) -> Unit, now: Long) 
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            val waitingBytes = library.waiting.sumOf { it.bytes }
+            // No-break spaces keep "about 7 h 50 min" on one line instead of splitting after the 7.
+            val overWifi = wifiTimeText(waitingBytes).replace(' ', '\u00A0')
+            val overBluetooth = bluetoothTimeText(waitingBytes).replace(' ', '\u00A0')
             Text(
-                "Fetch them on the reader: Settings > Connectivity > Sync Books. Over Bluetooth a book takes " +
-                    "minutes, so use Wi-Fi or your phone's hotspot for more than a few.",
+                "Fetch them on the reader: Settings > Connectivity > Sync Books." + when {
+                    waitingBytes <= 0 -> ""
+                    overWifi == overBluetooth -> " The waiting books take $overWifi either way."
+                    else -> " The waiting books take $overWifi over Wi-Fi and $overBluetooth over Bluetooth."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -304,6 +317,20 @@ private fun BookRow(book: Book, picks: Boolean, wanted: Boolean, now: Long, onPi
             }
         } else if (wanted) {
             Text("Waiting", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.tertiary)
+        }
+    }
+}
+
+/** One line of chips behind a short label, scrolling sideways when it does not fit. */
+@Composable
+private fun ChipRow(label: String, chips: @Composable () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            label, Modifier.width(44.dp), style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            chips()
         }
     }
 }
@@ -464,7 +491,7 @@ private fun ScreenTitle(title: String, action: @Composable () -> Unit = {}) {
 }
 
 @Composable
-private fun LiveCard(live: Live) {
+private fun LiveCard(live: Live, note: String? = null) {
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val title = live.title
@@ -484,6 +511,7 @@ private fun LiveCard(live: Live) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
+            if (note != null) Text(note, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

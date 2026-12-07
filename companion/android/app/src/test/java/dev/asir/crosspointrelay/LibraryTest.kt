@@ -69,9 +69,65 @@ class LibraryTest {
         assertEquals(listOf("One", "Two"), library.shown(BookFilter.PICKED, "").map { it.title })
         assertEquals(listOf("Two"), library.shown(BookFilter.WAITING, "").map { it.title })
         assertEquals(listOf("One", "Three"), library.shown(BookFilter.SENT, "").map { it.title })
-        assertEquals(listOf("Three", "Four"), library.shown(BookFilter.ALL, "  b ").map { it.title }) // author match
+        assertEquals(listOf("Four", "Three"), library.shown(BookFilter.ALL, "  b ").map { it.title }) // author match, by title within the author
         assertEquals(listOf("Three"), library.shown(BookFilter.ALL, "THREE").map { it.title })
         assertEquals(emptyList<String>(), library.shown(BookFilter.SENT, "two").map { it.title })
+    }
+
+    private fun b(title: String, author: String, bytes: Long, picked: Boolean = false) =
+        Book("$author|$title", title, author, bytes, picked, null, null, true)
+
+    private val shelf = Library(
+        ShelfMode.PICKS,
+        listOf(
+            b("the Emperor's Soul", "brandon Sanderson", 354333, picked = true),
+            b("Wind and Truth", "Brandon Sanderson", 46451917),
+            b("Children of Time", "Adrian Tchaikovsky", 617200, picked = true),
+            b("Zero Size", "Zed", 0),
+            b("Loose File", "", 2000),
+            b("Atomic Habits", "James Clear", 1312000),
+            b("Children of Memory", "Adrian Tchaikovsky", 617200),
+        ),
+        null,
+    )
+
+    private fun titles(sort: BookSort, filter: BookFilter = BookFilter.ALL, query: String = "") =
+        shelf.shown(filter, query, sort).map { it.title }
+
+    @Test
+    fun sortsByAuthorThenTitleIgnoringCaseWithAuthorlessBooksLast() {
+        assertEquals(
+            listOf("Children of Memory", "Children of Time", "the Emperor's Soul", "Wind and Truth", "Atomic Habits", "Zero Size", "Loose File"),
+            titles(BookSort.AUTHOR),
+        )
+    }
+
+    @Test
+    fun sortsByTitleIgnoringCase() {
+        assertEquals(
+            listOf("Atomic Habits", "Children of Memory", "Children of Time", "Loose File", "the Emperor's Soul", "Wind and Truth", "Zero Size"),
+            titles(BookSort.TITLE),
+        )
+    }
+
+    @Test
+    fun sortsBySizeBothWaysWithUnknownSizesLastAndTiesByTitle() {
+        assertEquals(
+            listOf("Loose File", "the Emperor's Soul", "Children of Memory", "Children of Time", "Atomic Habits", "Wind and Truth", "Zero Size"),
+            titles(BookSort.SMALLEST),
+        )
+        assertEquals(
+            listOf("Wind and Truth", "Atomic Habits", "Children of Memory", "Children of Time", "the Emperor's Soul", "Loose File", "Zero Size"),
+            titles(BookSort.LARGEST),
+        )
+    }
+
+    @Test
+    fun sortingAppliesAfterTheFilterAndSearch() {
+        assertEquals(listOf("the Emperor's Soul", "Children of Time"), titles(BookSort.SMALLEST, BookFilter.PICKED))
+        assertEquals(listOf("Wind and Truth", "the Emperor's Soul"), titles(BookSort.LARGEST, query = "sanderson"))
+        // With no order named the list is by author.
+        assertEquals(titles(BookSort.AUTHOR), shelf.shown(BookFilter.ALL, "").map { it.title })
     }
 
     @Test
@@ -98,6 +154,27 @@ class LibraryTest {
         assertNull(bookIdOf("/inbox/manifest"))
         assertNull(bookIdOf("/inbox/book/"))
         assertNotNull(bookIdOf("/inbox/book/x"))
+    }
+
+    @Test
+    fun bluetoothTimeMatchesWhatWasMeasured() {
+        // The two real transfers: 247 s and 150 s.
+        assertEquals("about 4 min", bluetoothTimeText(930581))
+        assertEquals("about 3 min", bluetoothTimeText(567414))
+        assertEquals("about a minute", bluetoothTimeText(21714))
+        assertEquals("about 2 min", bluetoothTimeText(354333))
+        assertEquals("about 3 h 30 min", bluetoothTimeText(46_976_000))
+        assertEquals("about 1 h", bluetoothTimeText(13_572_000))
+        assertEquals("about 37 hours", bluetoothTimeText(498_000_000))
+        assertEquals("", bluetoothTimeText(0))
+    }
+
+    @Test
+    fun wifiTimeMatchesWhatWasMeasured() {
+        assertEquals("about a minute", wifiTimeText(7_922_730)) // the three books that took 57 s
+        assertEquals("about 6 min", wifiTimeText(46_976_000))
+        assertEquals("about 1 h", wifiTimeText(498_000_000)) // the whole library
+        assertEquals("", wifiTimeText(0))
     }
 
     @Test

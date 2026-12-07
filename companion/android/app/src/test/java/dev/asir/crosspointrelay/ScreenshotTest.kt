@@ -43,11 +43,14 @@ class ScreenshotTest {
 
     @Composable
     private fun Books(library: Library?, live: Live? = null, signedIn: Boolean = true, error: String? = null,
-                      filter: BookFilter = BookFilter.ALL, query: String = "") {
+                      filter: BookFilter = BookFilter.ALL, query: String = "", sort: BookSort = BookSort.AUTHOR) {
         RelayScaffold(Tab.BOOKS, {}) {
-            BooksScreen(LibraryState(library, error = error), signedIn, live, query, {}, filter, {}, {}, { _, _ -> }, {}, {}, now)
+            BooksScreen(LibraryState(library, error = error), signedIn, live, query, {}, filter, {}, sort, {}, {}, { _, _ -> }, {}, {}, now)
         }
     }
+
+    @Test
+    fun booksSmallestFirst() = shot("10-books-smallest-first") { Books(Library(ShelfMode.PICKS, books, reader), sort = BookSort.SMALLEST) }
 
     @Test
     fun booksPicks() = shot("1-books-picks") { Books(Library(ShelfMode.PICKS, books, reader)) }

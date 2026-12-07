@@ -69,6 +69,11 @@ class Settings(context: Context) : Login {
 
     override val hasLogin: Boolean get() = username.isNotEmpty() && authKey.isNotEmpty()
 
+    /** The order the Books list was last left in. */
+    var bookSort: BookSort
+        get() = runCatching { BookSort.valueOf(prefs.getString("bookSort", "") ?: "") }.getOrDefault(BookSort.AUTHOR)
+        set(v) = prefs.edit().putString("bookSort", v.name).apply()
+
     /**
      * Picks made in 0.3.0, which kept them on the phone. They now live on the server; these are read
      * once to move them there (see [LibraryStore.refresh]) and then dropped.

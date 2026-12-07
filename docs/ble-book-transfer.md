@@ -92,12 +92,18 @@ inventory of the card: a book deleted on the reader still reads Sent until the n
 
 ## Limits
 
-- Bluetooth is slow. Each frame is a write with response and chunks travel as base64 inside JSON. The one
-  real-hardware data point so far (2026-12-06, server timestamps, Pixel phone): a 60 KB book list took
-  about 17 s from request to the reader's next request, so a few KB/s. A novel is minutes and the whole
-  library is out of reach. For more than a few books put the reader on Wi-Fi or a phone hotspot. The
-  reader shows the transfer in the Sync Books screen like a Wi-Fi download.
+- Bluetooth is slow. Each frame is a write with response and chunks travel as base64 inside JSON.
+  Measured on hardware on 2026-12-06 (X4 Pro, Pixel phone, relay 0.4.0, times from the server's log):
+  930,581 bytes in 247 s and 567,414 bytes in 150 s, both 3.8 KB/s. The same reader on 2.1.0-ble.4 then
+  pulled three books (7.9 MB) over Wi-Fi in 57 s, about 139 KB/s, roughly 37 times faster. So a novel is
+  minutes over Bluetooth and the whole library (about 500 MB) is around 37 hours against about an hour
+  on Wi-Fi. Use Bluetooth for reading position and a few small books. The reader shows the transfer in
+  the Sync Books screen like a Wi-Fi download, and the app shows both estimates for the waiting books.
 - The radio must stay up for the whole transfer, so Sync Books over Bluetooth is an awake, user-initiated
   action only; the sleep path still syncs progress, not books.
-- No complete book transfer over Bluetooth has been confirmed on hardware yet. The first attempt
-  (2026-12-06, relay 0.3.0) was cut off by the phone's 2-minute session limit.
+- Two complete book transfers over Bluetooth were confirmed on hardware on 2026-12-06 (relay 0.4.0): the
+  app reported each hand-over, and one of the two was in the list of a Wi-Fi sync minutes later, where
+  the reader did not ask for it again, so it was on the card. Earlier attempts (relay 0.3.0 and before) were cut off by the phone's 2-minute
+  session limit.
+- The reader takes its list when a sync starts. Picks changed in the app during a sync apply to the next
+  Sync Books, not the one running; Back on the reader cancels the running one.

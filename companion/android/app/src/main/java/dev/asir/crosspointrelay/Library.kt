@@ -36,6 +36,9 @@ enum class ShelfMode { ALL, PICKS }
 
 enum class BookFilter { ALL, PICKED, WAITING, SENT }
 
+/** How the Books list is ordered. Size matters most over Bluetooth, where a small book is minutes and a large one is not practical. */
+enum class BookSort(val label: String) { AUTHOR("Author"), TITLE("Title"), SMALLEST("Smallest"), LARGEST("Largest") }
+
 data class Library(val mode: ShelfMode, val books: List<Book>, val reader: ReaderSeen?) {
     /** True when the reader is meant to have this book. */
     fun wanted(book: Book): Boolean = mode == ShelfMode.ALL || book.picked
@@ -46,9 +49,9 @@ data class Library(val mode: ShelfMode, val books: List<Book>, val reader: Reade
     /** Meant for the reader and not sent yet: what the next Sync Books brings. */
     val waiting: List<Book> get() = books.filter { wanted(it) && !it.sent }
 
-    fun shown(filter: BookFilter, query: String): List<Book> {
+    fun shown(filter: BookFilter, query: String, sort: BookSort = BookSort.AUTHOR): List<Book> {
         val q = query.trim().lowercase()
-        return books.filter { b ->
+        val matching = books.filter { b ->
             when (filter) {
                 BookFilter.ALL -> true
                 BookFilter.PICKED -> b.picked
@@ -56,6 +59,18 @@ data class Library(val mode: ShelfMode, val books: List<Book>, val reader: Reade
                 BookFilter.SENT -> b.sent
             } && (q.isEmpty() || b.title.lowercase().contains(q) || b.author.lowercase().contains(q))
         }
+        val byTitle = compareBy(String.CASE_INSENSITIVE_ORDER) { b: Book -> b.title }
+        return matching.sortedWith(
+            when (sort) {
+                // Books without an author go after the ones that have one.
+                BookSort.AUTHOR -> compareBy<Book> { it.author.isEmpty() }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.author }.then(byTitle)
+                BookSort.TITLE -> byTitle.thenBy(String.CASE_INSENSITIVE_ORDER) { it.author }
+                // A book whose size the server did not give goes last either way: it is neither small nor large.
+                BookSort.SMALLEST -> compareBy<Book> { it.bytes <= 0 }.thenBy { it.bytes }.then(byTitle)
+                BookSort.LARGEST -> compareBy<Book> { it.bytes <= 0 }.thenByDescending { it.bytes }.then(byTitle)
+            },
+        )
     }
 
     fun withMode(mode: ShelfMode): Library = copy(mode = mode)
@@ -113,6 +128,37 @@ fun sizeText(bytes: Long): String = when {
 }
 
 fun totalSizeText(books: Collection<Book>): String = sizeText(books.sumOf { it.bytes })
+
+/**
+ * How fast a book reaches the reader through this phone. Measured on the X4 Pro with a Pixel on
+ * 2026-12-06: 930,581 bytes in 247 s and 567,414 bytes in 150 s, both 3.8 KB/s.
+ */
+const val BLUETOOTH_BYTES_PER_SECOND = 3770L
+
+/**
+ * How fast the reader downloads by itself over Wi-Fi. Measured the same night from the server's log:
+ * three books, 7.9 MB, in 57 s from the reader asking for its list to the last byte.
+ */
+const val WIFI_BYTES_PER_SECOND = 139_000L
+
+/** Roughly how long [bytes] take at [bytesPerSecond], in words: "about 4 min", "about 3 h 30 min", "about 37 hours". */
+fun transferTimeText(bytes: Long, bytesPerSecond: Long): String {
+    if (bytes <= 0) return ""
+    val minutes = (bytes / bytesPerSecond + 30) / 60
+    return when {
+        minutes < 2 -> "about a minute"
+        minutes < 60 -> "about $minutes min"
+        minutes < 600 -> {
+            val rounded = (minutes + 2) / 5 * 5 // to the nearest five minutes: the rate is an estimate
+            "about ${rounded / 60} h" + (if (rounded % 60 != 0L) " ${rounded % 60} min" else "")
+        }
+        else -> "about ${(minutes + 30) / 60} hours"
+    }
+}
+
+fun bluetoothTimeText(bytes: Long): String = transferTimeText(bytes, BLUETOOTH_BYTES_PER_SECOND)
+
+fun wifiTimeText(bytes: Long): String = transferTimeText(bytes, WIFI_BYTES_PER_SECOND)
 
 /** "wifi" and "phone" as the user reads them. */
 fun viaText(via: String?): String = when (via) {

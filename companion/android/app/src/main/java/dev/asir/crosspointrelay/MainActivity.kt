@@ -61,6 +61,7 @@ private fun RelayRoot(activity: ComponentActivity) {
     var tab by rememberSaveable { mutableStateOf(if (settings.hasLogin) Tab.BOOKS else Tab.SETUP) }
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(BookFilter.ALL) }
+    var sort by rememberSaveable { mutableStateOf(settings.bookSort) }
     var signedIn by remember { mutableStateOf(settings.hasLogin) }
     var loginStatus by remember { mutableStateOf("") }
     var readerAddress by remember { mutableStateOf(settings.readerAddress) }
@@ -160,6 +161,11 @@ private fun RelayRoot(activity: ComponentActivity) {
                 onQuery = { query = it },
                 filter = filter,
                 onFilter = { filter = it },
+                sort = sort,
+                onSort = {
+                    sort = it
+                    settings.bookSort = it
+                },
                 onMode = { mode ->
                     LibraryStore.setMode(settings, mode)
                     if (mode == ShelfMode.ALL && filter == BookFilter.PICKED) filter = BookFilter.ALL
