@@ -188,6 +188,11 @@ void BookSyncActivity::fetchManifest() {
     return;
   }
 
+  // The parsed manifest holds everything from here on; the raw text would otherwise sit in memory for
+  // the whole run of downloads, each of which needs a TLS session's worth of heap.
+  body.clear();
+  body.shrink_to_fit();
+
   scanPresent();
   queue = booksync::pendingBooks(manifest, presentPaths, syncRoot(), false, 0);
   LOG_INF(TAG, "Manifest: %u books, %u on card, %u to download", (unsigned)manifest.books.size(),
@@ -236,7 +241,9 @@ void BookSyncActivity::scanPresent() {
       continue;
     }
     for (auto entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
-      char nameBuf[128];
+      // A long file name must come back whole: a truncated one never matches its manifest path, and
+      // the book would download again on every sync. Same size the web server uses for card listings.
+      char nameBuf[500];
       entry.getName(nameBuf, sizeof(nameBuf));
       const std::string name(nameBuf);
       if (name.empty() || name[0] == '.') {
@@ -286,8 +293,8 @@ void BookSyncActivity::startNextDownload() {
     if (viaPhone) {
       // The phone fetches the book and streams it; the manifest's url is server-relative, and the
       // phone only relays /inbox/*, which is exactly where /inbox/book/<id> lives.
-      const std::string path = item.book->url.empty() ? "/inbox/" + item.book->id : item.book->url;
-      const int status = bleSyncLink::fetchToFile(
+      const std::string path = booksync::transferPath(*item.book);
+      const int status = path.empty() ? -1 : bleSyncLink::fetchToFile(
           path, dest, [this](size_t done, size_t total) {
             bytesDone = done;
             bytesTotal = total;
@@ -297,8 +304,9 @@ void BookSyncActivity::startNextDownload() {
       delivered = status >= 200 && status < 300;
       if (!delivered) LOG_ERR(TAG, "Bluetooth book transfer failed (%d): %s", status, path.c_str());
     } else {
-      const std::string url =
-          item.book->url.empty() ? UrlUtils::buildUrl(manifestUrl, item.book->path) : item.book->url;
+      // Resolved against the manifest's host: the server sends "/inbox/book/<id>", which is not a
+      // URL an HTTP client can open on its own.
+      const std::string url = booksync::downloadUrl(*item.book, manifestUrl);
       const auto result = HttpDownloader::downloadToFile(
           url, dest,
           [this](size_t done, size_t total) {

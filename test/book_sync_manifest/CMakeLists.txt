@@ -9,6 +9,7 @@ target_include_directories(book_sync_manifest_arduinojson SYSTEM INTERFACE ${ard
 add_executable(BookSyncManifestTest
   BookSyncManifestTest.cpp
   ${REPO_ROOT}/src/util/BookSyncManifest.cpp
+  ${REPO_ROOT}/src/util/UrlUtils.cpp
 )
 
 target_include_directories(BookSyncManifestTest PRIVATE

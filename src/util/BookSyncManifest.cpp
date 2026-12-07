@@ -2,6 +2,8 @@
 
 #include <ArduinoJson.h>
 
+#include "UrlUtils.h"
+
 namespace booksync {
 
 namespace {
@@ -95,6 +97,26 @@ std::vector<PendingBook> pendingBooks(const Manifest& manifest, const std::vecto
     if (maxBooks != 0 && pending.size() >= maxBooks) break;
   }
   return pending;
+}
+
+std::string downloadUrl(const ManifestBook& book, const std::string& manifestUrl) {
+  if (manifestUrl.empty()) return {};
+  // buildUrl keeps an absolute url, puts a "/..." url on the manifest's host and appends anything
+  // else to the manifest URL. It also leaves existing %XX escapes alone, so an id the server already
+  // percent-encoded is not encoded twice.
+  return UrlUtils::buildUrl(manifestUrl, book.url.empty() ? book.path : book.url);
+}
+
+std::string transferPath(const ManifestBook& book) {
+  std::string path = book.url;
+  const size_t scheme = path.find("://");
+  if (scheme != std::string::npos) {
+    const size_t slash = path.find('/', scheme + 3);
+    if (slash == std::string::npos) return {};
+    path.erase(0, slash);
+  }
+  if (path.rfind("/inbox/", 0) != 0 || path.find("..") != std::string::npos) return {};
+  return path;
 }
 
 SyncSummary summarize(const Manifest& manifest, const std::vector<std::string>& present) {

@@ -157,4 +157,75 @@ TEST(BookSyncSummary, CountsMissingAndPresent) {
   EXPECT_EQ(s.missing, 2u);
 }
 
+// What crosspoint.asir.dev really sends: a server-relative url with a percent-encoded id. Over
+// Wi-Fi this used to reach the HTTP client as written, with no host, and every download failed.
+TEST(BookSyncManifest, DownloadUrlPutsAServerRelativeUrlOnTheManifestHost) {
+  booksync::ManifestBook b;
+  b.id = "Adrian Tchaikovsky|Children of Memory|Children of Memory - Adrian Tchaikovsky.epub";
+  b.path = "Adrian Tchaikovsky/Children of Memory/Children of Memory - Adrian Tchaikovsky.epub";
+  b.url = "/inbox/book/Adrian%20Tchaikovsky%7CChildren%20of%20Memory%7CChildren%20of%20Memory%20-%20Adrian%20Tchaikovsky.epub";
+  EXPECT_EQ(booksync::downloadUrl(b, "https://crosspoint.asir.dev/inbox/manifest"),
+            "https://crosspoint.asir.dev/inbox/book/Adrian%20Tchaikovsky%7CChildren%20of%20Memory%7CChildren%20of%20Memory%20-%20Adrian%20Tchaikovsky.epub");
+}
+
+TEST(BookSyncManifest, DownloadUrlKeepsAnAbsoluteUrlAndItsEscapes) {
+  booksync::ManifestBook b;
+  b.id = "x";
+  b.path = "A/x.epub";
+  b.url = "https://crosspoint.asir.dev/inbox/book/A%7Cx.epub";
+  EXPECT_EQ(booksync::downloadUrl(b, "https://other.example/inbox/manifest"),
+            "https://crosspoint.asir.dev/inbox/book/A%7Cx.epub");
+}
+
+TEST(BookSyncManifest, DownloadUrlIsAlwaysAbsoluteOrEmpty) {
+  booksync::ManifestBook b;
+  b.id = "x";
+  b.path = "Author/Some Title.epub";
+  // No url: the path hangs off the manifest URL, spaces escaped.
+  const std::string fromPath = booksync::downloadUrl(b, "https://host.example/inbox/manifest");
+  EXPECT_EQ(fromPath.rfind("https://host.example/", 0), 0u);
+  EXPECT_EQ(fromPath.find(' '), std::string::npos);
+  // Without a manifest URL there is nothing to resolve against.
+  b.url = "/inbox/book/x";
+  EXPECT_EQ(booksync::downloadUrl(b, ""), "");
+}
+
+TEST(BookSyncManifest, TransferPathIsServerRelativeUnderInbox) {
+  booksync::ManifestBook b;
+  b.id = "x";
+  b.path = "A/x.epub";
+  b.url = "/inbox/book/A%7Cx.epub";
+  EXPECT_EQ(booksync::transferPath(b), "/inbox/book/A%7Cx.epub");
+  // An absolute url is cut down to the path the relay accepts.
+  b.url = "https://crosspoint.asir.dev/inbox/book/A%7Cx.epub";
+  EXPECT_EQ(booksync::transferPath(b), "/inbox/book/A%7Cx.epub");
+  // Anything the relay would refuse is not asked for.
+  b.url = "https://crosspoint.asir.dev/other/x.epub";
+  EXPECT_EQ(booksync::transferPath(b), "");
+  b.url = "/inbox/../secret";
+  EXPECT_EQ(booksync::transferPath(b), "");
+  b.url = "https://crosspoint.asir.dev";
+  EXPECT_EQ(booksync::transferPath(b), "");
+  b.url = "";
+  EXPECT_EQ(booksync::transferPath(b), "");
+}
+
+// The live manifest shape end to end: parse, then every book has a URL a client can open.
+TEST(BookSyncManifest, EveryParsedBookGetsAnOpenableUrlAndARelayPath) {
+  const char* json = R"({"v":1,"books":[
+    {"id":"A|T|T - A.epub","path":"A/T/T - A.epub","source":"mirror","title":"T",
+     "url":"/inbox/book/A%7CT%7CT%20-%20A.epub","bytes":930581},
+    {"id":"B|U|U - B.epub","path":"B/U/U - B.epub","source":"edition","title":"U",
+     "url":"https://crosspoint.asir.dev/inbox/book/B%7CU%7CU%20-%20B.epub","bytes":21714}
+  ]})";
+  Manifest m;
+  ASSERT_EQ(booksync::parseManifest(json, m), ParseError::Ok);
+  ASSERT_EQ(m.books.size(), 2u);
+  for (const auto& book : m.books) {
+    const std::string url = booksync::downloadUrl(book, "https://crosspoint.asir.dev/inbox/manifest");
+    EXPECT_EQ(url.rfind("https://crosspoint.asir.dev/inbox/book/", 0), 0u) << url;
+    EXPECT_EQ(booksync::transferPath(book).rfind("/inbox/book/", 0), 0u);
+  }
+}
+
 }  // namespace

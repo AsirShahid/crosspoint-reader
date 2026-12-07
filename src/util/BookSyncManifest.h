@@ -67,6 +67,18 @@ struct PendingBook {
 std::vector<PendingBook> pendingBooks(const Manifest& manifest, const std::vector<std::string>& present,
                                       const std::string& root, bool force, size_t maxBooks);
 
+// The URL a Wi-Fi sync downloads `book` from. A manifest url may be absolute ("https://host/..."),
+// server-relative ("/inbox/book/<id>", what crosspoint.asir.dev sends) or empty, in which case the
+// book's path is taken relative to the manifest. `manifestUrl` is the absolute URL the manifest was
+// fetched from. A server-relative url must be resolved against that host: handed to the HTTP client
+// as written it has no host and the download fails before a request is made.
+std::string downloadUrl(const ManifestBook& book, const std::string& manifestUrl);
+
+// The path a phone relay is asked to fetch for `book` over Bluetooth. The relay only accepts
+// server-relative paths under /inbox/, so an absolute url is reduced to its path. Empty when the book
+// has no url or its path is outside /inbox/: such a book cannot be relayed.
+std::string transferPath(const ManifestBook& book);
+
 // Human-readable one-line result for the sync screen, e.g. "3 new, 12 up to date".
 struct SyncSummary {
   size_t total = 0;
