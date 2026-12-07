@@ -39,9 +39,14 @@ constexpr uint8_t FRAME_INDEX_MASK = 0x7F;
 constexpr size_t MAX_MESSAGE = 4096;
 // Above the phone's own HTTP limits (10 s connect + 15 s read), so its answer is never cut off.
 constexpr uint32_t RESPONSE_TIMEOUT_MS = 30000;
-// A book transfer is many chunks over a slow link; the phone's HTTP read timeout bounds a stall.
-// Generous enough for the largest edition over a congested link, short enough to fail eventually.
-constexpr uint32_t TRANSFER_TIMEOUT_MS = 10UL * 60UL * 1000UL;
+// A book transfer is many chunks over a slow link, and how long the whole book takes depends on its
+// size: a fixed total would cut off any book the link cannot finish inside it. So the limit is on
+// silence. Each message from the phone restarts it; above the phone's 60 s HTTP read timeout, so a
+// stalled server is reported by the phone rather than guessed at here.
+constexpr uint32_t TRANSFER_IDLE_TIMEOUT_MS = 90UL * 1000UL;
+// How long the Bluetooth host task holds back a finished message while the main task is still busy
+// with the previous one (see RxCallbacks::onWrite).
+constexpr uint32_t INBOX_WAIT_MS = 5000;
 constexpr int LINK_FAILED = -1;
 
 uint32_t nowMs() { return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL); }
@@ -89,9 +94,12 @@ std::atomic<bool> helloDone{false};
 std::atomic<bool> helloTransfer{false};
 // ...and protocol 3, so it can answer a plan request (which books to send).
 std::atomic<bool> helloPlan{false};
+// Set by cancelTransfer(): the streamed transfer in progress stops at its next message.
+std::atomic<bool> transferCancelled{false};
 
 // Receive side: the host task reassembles frames into rxPartial and moves a finished message into
-// inbox, then gives inboxReady. Single slot: the phone sends one message per request.
+// inbox, then gives inboxReady. Single slot: a request gets one message back, and a streamed transfer
+// is held to one undelivered message at a time (RxCallbacks::onWrite waits for the slot).
 SemaphoreHandle_t rxMutex = nullptr;
 SemaphoreHandle_t inboxReady = nullptr;
 std::string rxPartial;
@@ -177,6 +185,17 @@ class RxCallbacks final : public NimBLECharacteristicCallbacks {
     bool delivered = false;
     if (last) {
       if (!rxOverflow) {
+        // The inbox holds one message. A streamed book is a run of messages with no reply in between,
+        // so the next one can be complete while the main task is still writing the previous chunk to
+        // the card or redrawing the screen. Overwriting it would drop a chunk and fail the whole
+        // book. Hold this one back instead: the phone writes with response, and that response is only
+        // sent when this callback returns, so waiting here is what slows the phone down. Only this
+        // host task writes rxPartial, so it is safe to let go of the mutex while waiting.
+        for (uint32_t waited = 0; inboxFull && waited < INBOX_WAIT_MS; waited += 5) {
+          xSemaphoreGive(rxMutex);
+          vTaskDelay(pdMS_TO_TICKS(5));
+          xSemaphoreTake(rxMutex, portMAX_DELAY);
+        }
         inbox = std::move(rxPartial);
         inboxFull = true;
         delivered = true;
@@ -477,10 +496,16 @@ int bleSyncLink::streamToFile(const char* kind, const std::string& path, const s
     }
   }
 
-  // A book takes minutes, not the 30 s a progress answer gets.
-  const uint32_t deadline = nowMs() + TRANSFER_TIMEOUT_MS;
+  // A book takes minutes, not the 30 s a progress answer gets: wait as long as the phone keeps talking.
+  uint32_t deadline = nowMs() + TRANSFER_IDLE_TIMEOUT_MS;
+  transferCancelled.store(false);
   std::string in;
   while (receive(in, deadline)) {
+    if (transferCancelled.load()) {
+      LOG_INF("BLESYNC", "transfer cancelled at %u bytes", (unsigned)written);
+      break;
+    }
+    deadline = nowMs() + TRANSFER_IDLE_TIMEOUT_MS;
     JsonDocument doc;
     if (deserializeJson(doc, in) != DeserializationError::Ok) continue;
     if (doc["t"] == "hello") {
@@ -566,6 +591,7 @@ int bleSyncLink::streamToFile(const char* kind, const std::string& path, const s
 
 bool bleSyncLink::supportsTransfer() { return ready() && helloTransfer.load(); }
 bool bleSyncLink::supportsPlan() { return ready() && helloPlan.load(); }
+void bleSyncLink::cancelTransfer() { transferCancelled.store(true); }
 
 void bleSyncLink::close() {
   if (!linkOpen) return;
@@ -606,6 +632,7 @@ int bleSyncLink::streamToFile(const char*, const std::string&, const std::string
 }
 bool bleSyncLink::supportsTransfer() { return false; }
 bool bleSyncLink::supportsPlan() { return false; }
+void bleSyncLink::cancelTransfer() {}
 void bleSyncLink::close() {}
 
 #endif  // CROSSPOINT_BLE_SYNC

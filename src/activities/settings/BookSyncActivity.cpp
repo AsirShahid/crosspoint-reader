@@ -298,7 +298,10 @@ void BookSyncActivity::startNextDownload() {
           path, dest, [this](size_t done, size_t total) {
             bytesDone = done;
             bytesTotal = total;
-            if (mappedInput.wasReleased(MappedInputManager::Button::Back)) cancelRequested = true;
+            if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+              cancelRequested = true;
+              bleSyncLink::cancelTransfer();
+            }
             requestUpdate();
           });
       delivered = status >= 200 && status < 300;

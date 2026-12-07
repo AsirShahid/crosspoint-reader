@@ -63,6 +63,11 @@ bool supportsTransfer();
 // True when the phone speaks protocol 3 and can answer a plan request (fetchPlanToFile).
 bool supportsPlan();
 
+// Stops the streamed transfer in progress at its next message: fetchToFile then returns a failure
+// and the partial file is discarded. Meant to be called from the progress callback when the user
+// backs out, because a book over Bluetooth can take minutes.
+void cancelTransfer();
+
 // Tells the phone the session is over, disconnects and shuts the stack down.
 void close();
 
