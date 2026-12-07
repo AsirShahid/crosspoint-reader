@@ -386,6 +386,10 @@ Side buttons, and Taps and gestures where supported by the device. See the
 
 - **Language**: Set the UI language. CrossPoint supports 32 languages: English, Spanish, French, German, Czech, Brazilian Portuguese, European Portuguese, Russian, Swedish, Romanian, Catalan, Ukrainian, Belarusian, Italian, Polish, Finnish, Danish, Dutch, Turkish, Kazakh, Hungarian, Lithuanian, Slovenian, Valencian, Hebrew, Arabic, Slovak, Bosnian, Vietnamese, Norwegian Bokmål, Indonesian, and Orangutan.
 
+- **Keyboard Layouts**: Choose which layouts the on-screen keyboard offers. Each row is a checkbox; with more than one ticked, a globe key on the keyboard's bottom row switches between them. The keyboard opens on the layout of the UI language when that one is ticked, otherwise on the next ticked layout. At least one Latin layout always stays on (it is marked **Default** and cannot be unticked), because passwords and web addresses need Latin letters.
+  - **Colemak** is an English layout with the Colemak letter arrangement (`qwfpgjluy;` / `arstdhneio` / `zxcvbkm`). Digits, symbols, Shift, Del and the bottom row are the same as on the English keyboard, and holding a letter still types its capital.
+  - To type in Colemak everywhere, tick **Colemak**, then untick **English**. The keyboard then opens on Colemak, including the web-address keyboard. With both ticked it opens on English and the globe key switches to Colemak; the web-address keyboard has no globe key and stays on English in that case.
+
 - **Manage Fonts**: Browse, download, and manage custom font families installed from the SD card. See [Custom Fonts (SD Card)](#38-custom-fonts-sd-card) for more information.
 
 #### 3.6.5 OPDS Servers (Multiple Libraries)

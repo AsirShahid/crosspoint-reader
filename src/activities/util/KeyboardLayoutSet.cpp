@@ -51,6 +51,10 @@ freeink::ui::KeyboardLayoutId startingLayout() {
   return next(preferred);
 }
 
+freeink::ui::KeyboardLayoutId urlLayout() {
+  return startingLayout() == COLEMAK_EN ? COLEMAK_EN : freeink::ui::KeyboardLayoutId::QwertyEn;
+}
+
 freeink::ui::KeyboardLayoutId next(const freeink::ui::KeyboardLayoutId current) {
   const uint16_t mask = enabled();
   const uint8_t from = indexOf(current);

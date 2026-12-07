@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "ColemakLayout.h"
 #include "HapticFeedback.h"
 #include "KeyboardLayoutSet.h"
 #include "MappedInputManager.h"
@@ -112,11 +113,75 @@ const fui::KeyboardKey URL_SNIP_BOTTOM[] = {UKS("abc", fui::KeyKind::Mode, fui::
                                             UK15("Del", fui::KeyKind::Delete, fui::QWERTY_KEY_BACKSPACE),
                                             UKS("OK", fui::KeyKind::Ok, fui::QWERTY_KEY_ENTER, 2)};
 
+// ---------------------------------------------------------------------------
+// Colemak. The letter rows are in ColemakLayout.h; the rows around them repeat
+// the SDK's English ones, which the SDK does not export: the digit row (symbols
+// when shifted) and the bottom row with or without the language key.
+// ---------------------------------------------------------------------------
+const fui::KeyboardKey TEXT_NUM_SHIFT_ROW[] = {
+    UKA("!", "!", '!', "1"), UKA("@", "@", '@', "2"), UKA("#", "#", '#', "3"), UKA("$", "$", '$', "4"),
+    UKA("%", "%", '%', "5"), UKA("^", "^", '^', "6"), UKA("&", "&", '&', "7"), UKA("*", "*", '*', "8"),
+    UKA("(", "(", '(', "9"), UKA(")", ")", ')', "0")};
+const fui::KeyboardKey TEXT_BOTTOM[] = {UKS("?123", fui::KeyKind::Mode, fui::QWERTY_KEY_MODE, 2),
+                                        UKS("Space", fui::KeyKind::Space, fui::QWERTY_KEY_SPACE, 6),
+                                        UKS("OK", fui::KeyKind::Ok, fui::QWERTY_KEY_ENTER, 2)};
+const fui::KeyboardKey TEXT_LANG_BOTTOM[] = {
+    UKS("?123", fui::KeyKind::Mode, fui::QWERTY_KEY_MODE, 2), UKS(nullptr, fui::KeyKind::Lang, fui::QWERTY_KEY_LANG, 1),
+    UKS("Space", fui::KeyKind::Space, fui::QWERTY_KEY_SPACE, 5), UKS("OK", fui::KeyKind::Ok, fui::QWERTY_KEY_ENTER, 2)};
+
 #undef UK
 #undef UKA
 #undef UKW
 #undef UKS
 #undef UK15
+
+namespace cmk = colemak_layout;
+
+// The row tables below write their key counts out by hand; a wrong one reads past an array.
+#define KEYS_IN(row) (sizeof(row) / sizeof((row)[0]))
+static_assert(KEYS_IN(URL_NUM_ROW) == 10 && KEYS_IN(TEXT_NUM_SHIFT_ROW) == 10 && KEYS_IN(TEXT_BOTTOM) == 3 &&
+                  KEYS_IN(TEXT_LANG_BOTTOM) == 4 && KEYS_IN(URL_BOTTOM) == 6,
+              "Colemak row tables: key counts");
+#undef KEYS_IN
+
+const fui::KeyboardRow COLEMAK_ROWS[] = {{URL_NUM_ROW, 10, 0},
+                                         {cmk::ROW1, cmk::ROW1_KEYS, 0},
+                                         {cmk::ROW2, cmk::ROW2_KEYS, 0},
+                                         {cmk::ROW3, cmk::ROW3_KEYS, 0},
+                                         {TEXT_BOTTOM, 3, 0}};
+const fui::KeyboardRow COLEMAK_SHIFT_ROWS[] = {{TEXT_NUM_SHIFT_ROW, 10, 0},
+                                               {cmk::SHIFT_ROW1, cmk::ROW1_KEYS, 0},
+                                               {cmk::SHIFT_ROW2, cmk::ROW2_KEYS, 0},
+                                               {cmk::SHIFT_ROW3, cmk::ROW3_KEYS, 0},
+                                               {TEXT_BOTTOM, 3, 0}};
+const fui::KeyboardRow COLEMAK_LANG_ROWS[] = {{URL_NUM_ROW, 10, 0},
+                                              {cmk::ROW1, cmk::ROW1_KEYS, 0},
+                                              {cmk::ROW2, cmk::ROW2_KEYS, 0},
+                                              {cmk::ROW3, cmk::ROW3_KEYS, 0},
+                                              {TEXT_LANG_BOTTOM, 4, 0}};
+const fui::KeyboardRow COLEMAK_SHIFT_LANG_ROWS[] = {{TEXT_NUM_SHIFT_ROW, 10, 0},
+                                                    {cmk::SHIFT_ROW1, cmk::ROW1_KEYS, 0},
+                                                    {cmk::SHIFT_ROW2, cmk::ROW2_KEYS, 0},
+                                                    {cmk::SHIFT_ROW3, cmk::ROW3_KEYS, 0},
+                                                    {TEXT_LANG_BOTTOM, 4, 0}};
+// A Colemak typist gets Colemak for URLs too: same URL bottom row, Colemak letters.
+const fui::KeyboardRow URL_COLEMAK_ROWS[] = {{URL_NUM_ROW, 10, 0},
+                                             {cmk::ROW1, cmk::ROW1_KEYS, 0},
+                                             {cmk::ROW2, cmk::ROW2_KEYS, 0},
+                                             {cmk::ROW3, cmk::ROW3_KEYS, 0},
+                                             {URL_BOTTOM, 6, 0}};
+const fui::KeyboardRow URL_COLEMAK_SHIFT_ROWS[] = {{URL_NUM_ROW, 10, 0},
+                                                   {cmk::URL_SHIFT_ROW1, cmk::ROW1_KEYS, 0},
+                                                   {cmk::SHIFT_ROW2, cmk::ROW2_KEYS, 0},
+                                                   {cmk::SHIFT_ROW3, cmk::ROW3_KEYS, 0},
+                                                   {URL_BOTTOM, 6, 0}};
+
+const fui::KeyboardLayout COLEMAK_LAYOUT{COLEMAK_ROWS, 5};
+const fui::KeyboardLayout COLEMAK_SHIFT_LAYOUT{COLEMAK_SHIFT_ROWS, 5};
+const fui::KeyboardLayout COLEMAK_LANG_LAYOUT{COLEMAK_LANG_ROWS, 5};
+const fui::KeyboardLayout COLEMAK_SHIFT_LANG_LAYOUT{COLEMAK_SHIFT_LANG_ROWS, 5};
+const fui::KeyboardLayout URL_COLEMAK_LAYOUT{URL_COLEMAK_ROWS, 5};
+const fui::KeyboardLayout URL_COLEMAK_SHIFT_LAYOUT{URL_COLEMAK_SHIFT_ROWS, 5};
 
 const fui::KeyboardRow URL_ROWS[] = {
     {URL_NUM_ROW, 10, 0}, {URL_ROW1, 10, 0}, {URL_ROW2, 9, 1}, {URL_ROW3, 9, 0}, {URL_BOTTOM, 6, 0}};
@@ -134,9 +199,9 @@ const fui::KeyboardLayout URL_SNIPPET_LAYOUT{URL_SNIP_ROWS, 4};
 void KeyboardEntryActivity::onEnter() {
   Activity::onEnter();
   cursorPos = text.length();
-  // URL layers are EN-arranged app tables; everything else opens on the UI
+  // URL layers are English-arranged app tables; everything else opens on the UI
   // language's layout, or on an enabled one if the user switched that off.
-  layoutId = inputType == InputType::Url ? fui::KeyboardLayoutId::QwertyEn : keyboard_layouts::startingLayout();
+  layoutId = inputType == InputType::Url ? keyboard_layouts::urlLayout() : keyboard_layouts::startingLayout();
   // The key only earns its slot in the bottom row with somewhere to go.
   const uint16_t enabledLayouts = keyboard_layouts::enabled();
   showLangKey = (enabledLayouts & (enabledLayouts - 1)) != 0;
@@ -165,10 +230,20 @@ void KeyboardEntryActivity::onEnter() {
 void KeyboardEntryActivity::onExit() { Activity::onExit(); }
 
 const fui::KeyboardLayout& KeyboardEntryActivity::currentLayout() const {
-  if (symbols) return fui::builtinKeyboardLayout(layoutId, shifted, true);
+  // Colemak is drawn from the app's own tables; the SDK does not know its id, and its symbol
+  // layers are the English ones.
+  const bool colemak = layoutId == keyboard_layouts::COLEMAK_EN;
+  if (symbols) {
+    return fui::builtinKeyboardLayout(colemak ? fui::KeyboardLayoutId::QwertyEn : layoutId, shifted, true);
+  }
   if (inputType == InputType::Url) {
     if (urlPanel) return URL_SNIPPET_LAYOUT;
+    if (colemak) return shifted ? URL_COLEMAK_SHIFT_LAYOUT : URL_COLEMAK_LAYOUT;
     return shifted ? URL_SHIFT_LAYOUT : URL_LAYOUT;
+  }
+  if (colemak) {
+    if (showLangKey) return shifted ? COLEMAK_SHIFT_LANG_LAYOUT : COLEMAK_LANG_LAYOUT;
+    return shifted ? COLEMAK_SHIFT_LAYOUT : COLEMAK_LAYOUT;
   }
   return fui::builtinKeyboardLayout(layoutId, shifted, false, /*numberRow=*/true, showLangKey);
 }
