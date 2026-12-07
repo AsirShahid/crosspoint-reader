@@ -62,6 +62,16 @@ class BookSyncActivity final : public Activity {
   size_t baseIndex = 0;
   int refreshRounds = 0;
   std::vector<std::string> failedDest;  // not retried by a refill
+  // Why each failed book failed, for the result screen. Capped: `failed` keeps the true count.
+  struct Failure {
+    std::string title;
+    std::string reason;
+  };
+  std::vector<Failure> failures;
+  static constexpr size_t MAX_FAILURES_KEPT = 8;
+  unsigned long doneAt = 0;
+  void noteFailure(const booksync::PendingBook& item, std::string reason);
+  static std::string httpReason(int status);
   size_t downloaded = 0;
   size_t failed = 0;
   size_t bytesDone = 0;

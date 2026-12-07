@@ -16,7 +16,11 @@ bool normalizeInto(std::string_view path, std::string& out) {
   while (i <= path.size()) {
     size_t start = i;
     while (i < path.size() && path[i] != '/') i++;
-    const std::string_view seg = path.substr(start, i - start);
+    std::string_view seg = path.substr(start, i - start);
+    // FAT drops leading and trailing spaces from a name, so a book called " - Title.epub" lands on the
+    // card as "- Title.epub". Compare and write it that way, or it is downloaded again on every sync.
+    while (!seg.empty() && seg.front() == ' ') seg.remove_prefix(1);
+    while (!seg.empty() && seg.back() == ' ') seg.remove_suffix(1);
     if (seg.empty() || seg == ".") {
       // skip
     } else if (seg == "..") {

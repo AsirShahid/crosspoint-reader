@@ -229,3 +229,13 @@ TEST(BookSyncManifest, EveryParsedBookGetsAnOpenableUrlAndARelayPath) {
 }
 
 }  // namespace
+
+// FAT drops leading and trailing spaces, so the manifest path must be compared the way it lands on the
+// card. A path with a leading space used to be downloaded again on every sync.
+TEST(BookSyncManifestTest, NormalizeDropsLeadingAndTrailingSpacesPerSegment) {
+  std::string out;
+  ASSERT_TRUE(booksync::normalizeBookPath("MoonReader/attachments/ - So Long and Thanks for All the Fish.epub", out));
+  EXPECT_EQ(out, "MoonReader/attachments/- So Long and Thanks for All the Fish.epub");
+  ASSERT_TRUE(booksync::normalizeBookPath(" Author /Title .epub", out));
+  EXPECT_EQ(out, "Author/Title .epub");
+}

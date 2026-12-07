@@ -218,6 +218,7 @@ void BookSyncActivity::fetchManifest() {
   baseIndex = 0;
   refreshRounds = 0;
   failedDest.clear();
+  failures.clear();
   statusMessage = tr(STR_SYNC_BOOKS_DOWNLOADING);
   requestUpdate(true);
   startNextDownload();
@@ -292,7 +293,7 @@ void BookSyncActivity::startNextDownload() {
       const std::string dir = dest.substr(0, slash);
       if (!Storage.exists(dir.c_str()) && !Storage.mkdir(dir.c_str())) {
         LOG_ERR(TAG, "mkdir failed: %s", dir.c_str());
-        failedDest.push_back(dest);
+        noteFailure(item, tr(STR_SYNC_BOOKS_ERR_SD));
         failed++;
         queueIndex++;
         continue;
@@ -307,6 +308,7 @@ void BookSyncActivity::startNextDownload() {
     requestUpdate(true);
 
     bool delivered = false;
+    std::string lastReason;
     if (viaPhone) {
       // The phone fetches the book and streams it; the manifest's url is server-relative, and the
       // phone only relays /inbox/*, which is exactly where /inbox/book/<id> lives.
@@ -322,7 +324,10 @@ void BookSyncActivity::startNextDownload() {
             requestProgressRedraw();
           });
       delivered = status >= 200 && status < 300;
-      if (!delivered) LOG_ERR(TAG, "Bluetooth book transfer failed (%d): %s", status, path.c_str());
+      if (!delivered) {
+        LOG_ERR(TAG, "Bluetooth book transfer failed (%d): %s", status, path.c_str());
+        lastReason = path.empty() ? std::string(tr(STR_SYNC_BOOKS_ERR_CANT_RELAY)) : httpReason(status);
+      }
     } else {
       // Resolved against the manifest's host: the server sends "/inbox/book/<id>", which is not a
       // URL an HTTP client can open on its own.
@@ -340,7 +345,10 @@ void BookSyncActivity::startNextDownload() {
       if (result == HttpDownloader::ABORTED) cancelRequested = true;
       delivered = result == HttpDownloader::OK;
       if (!delivered && result != HttpDownloader::ABORTED) {
-        LOG_ERR(TAG, "Download failed (%d): %s", static_cast<int>(result), url.c_str());
+        LOG_ERR(TAG, "Download failed (%d, http %d): %s", static_cast<int>(result), HttpDownloader::lastStatus(),
+                url.c_str());
+        lastReason = result == HttpDownloader::FILE_ERROR ? std::string(tr(STR_SYNC_BOOKS_ERR_SD))
+                                                          : httpReason(HttpDownloader::lastStatus());
         Storage.remove(dest.c_str());
       }
     }
@@ -349,13 +357,24 @@ void BookSyncActivity::startNextDownload() {
       downloaded++;
       library::markLibraryIndexDirty();
     } else if (!cancelRequested) {
-      failedDest.push_back(dest);
+      noteFailure(item, lastReason);
       failed++;
     }
     queueIndex++;
     if (cancelRequested) break;
   }
   finishSync();
+}
+
+std::string BookSyncActivity::httpReason(const int status) {
+  if (status <= 0) return tr(STR_SYNC_BOOKS_ERR_NO_RESPONSE);
+  return "HTTP " + std::to_string(status);
+}
+
+void BookSyncActivity::noteFailure(const booksync::PendingBook& item, std::string reason) {
+  failedDest.push_back(item.destPath);
+  if (failures.size() >= MAX_FAILURES_KEPT) return;
+  failures.push_back({item.book->title.empty() ? item.book->path : item.book->title, std::move(reason)});
 }
 
 bool BookSyncActivity::refillQueue() {
@@ -406,6 +425,7 @@ void BookSyncActivity::requestProgressRedraw() {
 
 void BookSyncActivity::finishSync() {
   state = State::DONE;
+  doneAt = millis();
   statusMessage = tr(STR_SYNC_BOOKS_DONE);
   LOG_INF(TAG, "Sync finished: %u downloaded, %u failed", (unsigned)downloaded, (unsigned)failed);
   requestUpdate();
@@ -437,6 +457,9 @@ void BookSyncActivity::loop() {
     // The transfer pump updates the screen; nothing else to do until it ends.
     return;
   }
+  // The result screen stays until a press that comes after it: a button released a moment after the
+  // sync ends (a held Back, a late tap) must not whisk away a failure the user has not seen.
+  if (state == State::DONE && millis() - doneAt < 1500) return;
   if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
       mappedInput.wasReleased(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(x, y)) {
     finish();
@@ -490,17 +513,43 @@ void BookSyncActivity::render(RenderLock&&) {
       renderer.drawCenteredText(UI_10_FONT_ID, mid, statusMessage.c_str(), true, EpdFontFamily::BOLD);
       break;
 
-    case State::DONE:
-      renderer.drawCenteredText(UI_10_FONT_ID, mid - 20, statusMessage.c_str(), true, EpdFontFamily::BOLD);
-      {
-        const std::string counts = std::to_string(downloaded) + " " + std::string(tr(STR_SYNC_BOOKS_NEW));
-        renderer.drawCenteredText(UI_10_FONT_ID, mid + 10, counts.c_str());
-        if (failed > 0) {
-          const std::string failedText = std::to_string(failed) + " " + std::string(tr(STR_FAILED_LOWER));
-          renderer.drawCenteredText(UI_10_FONT_ID, mid + 40, failedText.c_str());
+    case State::DONE: {
+      const int side = metrics.contentSidePadding;
+      const int textWidth = pageWidth - side * 2;
+      const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
+      const int smallH = renderer.getLineHeight(SMALL_FONT_ID);
+      const size_t shown = std::min<size_t>(failures.size(), 4);
+      const int gap = metrics.verticalSpacing;
+      const int listH = static_cast<int>(shown) * (lineH + smallH + gap) + (failed > shown ? lineH : 0);
+      const int blockH = lineH * (failed > 0 ? 3 : 2) + (failed > 0 ? gap * 2 + listH : 0);
+      int y = std::max(metrics.topPadding + metrics.headerHeight + gap * 2, mid - blockH / 2);
+      renderer.drawCenteredText(UI_10_FONT_ID, y, statusMessage.c_str(), true, EpdFontFamily::BOLD);
+      y += lineH;
+      const std::string counts = std::to_string(downloaded) + " " + std::string(tr(STR_SYNC_BOOKS_NEW));
+      renderer.drawCenteredText(UI_10_FONT_ID, y, counts.c_str());
+      y += lineH;
+      if (failed > 0) {
+        const std::string failedText = std::to_string(failed) + " " + std::string(tr(STR_FAILED_LOWER));
+        renderer.drawCenteredText(UI_10_FONT_ID, y, failedText.c_str(), true, EpdFontFamily::BOLD);
+        y += lineH + gap * 2;
+        // Which books, and why: the one thing a failed sync has to say.
+        for (size_t i = 0; i < shown; i++) {
+          const std::string title =
+              renderer.truncatedText(UI_10_FONT_ID, failures[i].title.c_str(), textWidth, EpdFontFamily::BOLD);
+          const std::string reason =
+              renderer.truncatedText(SMALL_FONT_ID, failures[i].reason.c_str(), textWidth, EpdFontFamily::REGULAR);
+          renderer.drawText(UI_10_FONT_ID, side, y, title.c_str(), true, EpdFontFamily::BOLD);
+          y += lineH;
+          renderer.drawText(SMALL_FONT_ID, side, y, reason.c_str());
+          y += smallH + gap;
+        }
+        if (failed > shown) {
+          const std::string more = "+" + std::to_string(failed - shown) + " " + std::string(tr(STR_SYNC_BOOKS_MORE));
+          renderer.drawText(UI_10_FONT_ID, side, y, more.c_str());
         }
       }
       break;
+    }
 
     case State::FAILED:
       renderer.drawCenteredText(UI_10_FONT_ID, mid - 20, tr(STR_ERROR_MSG), true, EpdFontFamily::BOLD);
