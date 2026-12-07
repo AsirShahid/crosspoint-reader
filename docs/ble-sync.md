@@ -95,5 +95,12 @@ credentials.
 - No background sync while asleep: the radio is off in deep sleep. Syncs happen on sleep, open and manual.
 - Sync On Book Open shows a short *Waiting for phone* screen on every open and wake (two extra e-ink
   refreshes). Leave it off if that bothers you more than tapping Sync Progress.
+- Over WiFi, Sync On Book Open joins the network, syncs, and restarts the reader back into the book
+  (every WiFi sync ends with that restart, to give the memory back): about 15 seconds on every open and
+  wake. Out of range of the saved network it stops on the Wi-Fi Networks list until Back is pressed.
+  Phone (Bluetooth) is the lighter choice for this setting.
+- 2.1.0-ble.3 to ble.10: with Sync On Book Open on and Sync Connection on Wi-Fi the reader synced and
+  restarted without end, because the restart counted as the book being opened again. Fixed in
+  2.1.0-ble.11 (`syncEngine::noteInternalRestartIntoBook()`, `test/test_sync_on_open_restart.py`).
 - Untested on hardware at the time of writing; first syncs should be checked in the app's activity list and
   on the server.

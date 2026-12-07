@@ -93,23 +93,3 @@ syncEngine::Pull syncEngine::pull(const std::string& bookPath, const bool smartS
 KOReaderSyncClient::Error syncEngine::push(const KOReaderProgress& progress) {
   return KOReaderSyncClient::updateProgress(progress);
 }
-
-namespace {
-// The book a sync last returned to, and when. Opening it again from that return must not start
-// another sync. RAM only: a wake from deep sleep is a reset, and should sync.
-std::string lastSyncedBook;
-unsigned long lastSyncedAt = 0;
-constexpr unsigned long SYNC_ON_OPEN_QUIET_MS = 2UL * 60UL * 1000UL;
-}  // namespace
-
-void syncEngine::noteSyncedBook(const std::string& bookPath) {
-  lastSyncedBook = bookPath;
-  lastSyncedAt = millis();
-}
-
-bool syncEngine::claimSyncOnOpen(const std::string& bookPath) {
-  if (!KOREADER_STORE.canSyncProgress() || !KOREADER_STORE.getSyncOnOpen()) return false;
-  if (bookPath == lastSyncedBook && lastSyncedAt != 0 && millis() - lastSyncedAt < SYNC_ON_OPEN_QUIET_MS) return false;
-  noteSyncedBook(bookPath);
-  return true;
-}

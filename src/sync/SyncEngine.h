@@ -5,6 +5,8 @@
 #include <optional>
 #include <string>
 
+#include "SyncOnOpen.h"
+
 class Epub;
 struct CrossPointPosition;
 struct SavedProgressPosition;
@@ -45,13 +47,6 @@ KOReaderSyncClient::Error push(const KOReaderProgress& progress);
 // the metadata then carries the filename only.
 KOReaderProgress localProgress(const std::string& documentHash, const std::string& bookPath, Epub* epub,
                                const CrossPointPosition& position, const SavedProgressPosition& saved);
-
-// Sync On Book Open. True when the book just opened should sync now: the setting is on, a sync is
-// configured, and no sync returned to this book in the last two minutes. Claiming records it. The
-// caller picks the transport (Bluetooth when configured, otherwise WiFi), as for a manual sync.
-bool claimSyncOnOpen(const std::string& bookPath);
-// A sync is returning to this book.
-void noteSyncedBook(const std::string& bookPath);
 
 // Sync On Sleep. The reader records its book and position before sleep starts;
 // syncOnSleep() runs after the reader has closed, when its memory is free.

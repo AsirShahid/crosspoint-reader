@@ -16,6 +16,8 @@ struct SyncCredentials {
   std::vector<Header> customHeaders;
   bool getSyncClippings() const { return enabled; }
   bool hasCredentials() const { return true; }
+  // The sync under test goes straight to the server, never through a phone.
+  bool usesBluetooth() const { return false; }
   const std::vector<Header>& getCustomHeaders() const { return customHeaders; }
   std::string username = "reader";
   std::string getUsername() const { return username; }

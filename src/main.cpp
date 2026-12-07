@@ -985,6 +985,8 @@ void setup() {
     activityManager.goToCrashReport();
   } else if (resume == BootResume::Silent && snapshotTarget == SILENT_REBOOT_TARGET_READER &&
              !APP_STATE.openEpubPath.empty()) {
+    // The device put itself back in the book; that is not the book being opened.
+    syncEngine::noteInternalRestartIntoBook();
     activityManager.goToReader(APP_STATE.openEpubPath);
   } else if (resume == BootResume::Silent && snapshotTarget == SILENT_REBOOT_TARGET_JOIN_NETWORK) {
     // Rebooted on the way *into* File Transfer > Join Network for a fresh heap;
@@ -1227,8 +1229,8 @@ void loop() {
   comboFrame.power = gpio.isPressed(HalGPIO::BTN_POWER);
   comboFrame.up = gpio.isPressed(HalGPIO::BTN_UP);
   comboFrame.down = gpio.isPressed(HalGPIO::BTN_DOWN);
-  comboFrame.released = gpio.wasReleased(HalGPIO::BTN_POWER) || gpio.wasReleased(HalGPIO::BTN_UP) ||
-                        gpio.wasReleased(HalGPIO::BTN_DOWN);
+  comboFrame.released =
+      gpio.wasReleased(HalGPIO::BTN_POWER) || gpio.wasReleased(HalGPIO::BTN_UP) || gpio.wasReleased(HalGPIO::BTN_DOWN);
   const auto combo = buttonCombo.update(millis(), comboFrame, SETTINGS.comboPwrUp, SETTINGS.comboPwrDown);
   if (combo.active) mappedInputManager.resetPowerButtonInput();
   if (combo.started != CrossPointSettings::COMBO_IGNORE) {
