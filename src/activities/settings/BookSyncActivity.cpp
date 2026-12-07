@@ -34,6 +34,18 @@ constexpr int MAX_WALK_DEPTH = 5;
 // Books added to the server or picked in the phone app mid-sync are collected by re-reading the
 // manifest whenever the queue empties; this bounds how many times that can happen in one run.
 constexpr int MAX_REFRESH_ROUNDS = 20;
+
+// The whole queue downloads inside one loop() call, so the main loop is not there to read the buttons
+// and a sync could not be stopped. The transfer callbacks call this instead, the way the font and
+// catalog downloads pump input. True when the user wants out: Back, pressed or held (held counts
+// because Bluetooth chunks can be far enough apart that a tap's release would be the only thing
+// seen), or a power-button gesture that means sleep. The sleep itself is left to the main loop,
+// which gets its next pass as soon as the sync stops.
+bool stopRequested(const MappedInputManager& input) {
+  input.update(true);
+  return input.isPressed(MappedInputManager::Button::Back) || input.wasPressed(MappedInputManager::Button::Back) ||
+         input.powerSleepClick() || input.powerSleepRequested();
+}
 }  // namespace
 
 BookSyncActivity::BookSyncActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
@@ -317,7 +329,8 @@ void BookSyncActivity::startNextDownload() {
           path, dest, [this](size_t done, size_t total) {
             bytesDone = done;
             bytesTotal = total;
-            if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+            // Also called while the phone is silent (see fetchToFile), so a stalled book can be left.
+            if (stopRequested(mappedInput)) {
               cancelRequested = true;
               bleSyncLink::cancelTransfer();
             }
@@ -337,8 +350,8 @@ void BookSyncActivity::startNextDownload() {
           [this](size_t done, size_t total) {
             bytesDone = done;
             bytesTotal = total;
-            // Cancel is polled by the caller loop; the transfer checks this flag.
-            if (mappedInput.wasReleased(MappedInputManager::Button::Back)) cancelRequested = true;
+            // The download checks this flag after every chunk.
+            if (stopRequested(mappedInput)) cancelRequested = true;
             requestProgressRedraw();
           },
           &cancelRequested, KOREADER_STORE.getUsername(), KOREADER_STORE.getPassword());

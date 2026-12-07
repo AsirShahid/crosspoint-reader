@@ -41,8 +41,10 @@ int exchange(const char* method, const std::string& path, const std::string& bod
 // Streams one file through the phone into `destPath` (protocol 2, docs/ble-book-transfer.md).
 // The phone fetches `path` (always /inbox/...) and sends it in chunks; the reader writes
 // "<dest>.part" and renames it only after the byte count checks out. `progress` is called with the
-// bytes written so far (may be null). Returns the HTTP status the phone got, or a negative value
-// when the link failed or the transfer did not check out.
+// bytes written so far (may be null): after every chunk, and about every 50 ms while waiting for the
+// next one, with the same numbers, so the caller can read the buttons and call cancelTransfer() even
+// when the phone has gone quiet. Returns the HTTP status the phone got, or a negative value when the
+// link failed or the transfer did not check out.
 int fetchToFile(const std::string& path, const std::string& destPath,
                 const std::function<void(size_t written, size_t total)>& progress);
 
@@ -63,9 +65,9 @@ bool supportsTransfer();
 // True when the phone speaks protocol 3 and can answer a plan request (fetchPlanToFile).
 bool supportsPlan();
 
-// Stops the streamed transfer in progress at its next message: fetchToFile then returns a failure
-// and the partial file is discarded. Meant to be called from the progress callback when the user
-// backs out, because a book over Bluetooth can take minutes.
+// Stops the streamed transfer in progress: fetchToFile returns a failure within one wait slice and
+// the partial file is discarded. Meant to be called from the progress callback when the user backs
+// out, because a book over Bluetooth can take minutes.
 void cancelTransfer();
 
 // Tells the phone the session is over, disconnects and shuts the stack down.

@@ -88,7 +88,9 @@ inventory of the card: a book deleted on the reader still reads Sent until the n
   for the whole book, which a large book could not meet).
 - The phone no longer ends a session after 2 minutes (CrossPoint Relay 0.4.0); before that, any book
   that took longer was cut off part-way.
-- Back on the reader cancels the transfer in progress.
+- Back on the reader cancels the transfer in progress, and so does a power-button press that puts the
+  reader to sleep. The reader reads its buttons after every chunk and about every 50 ms while it waits
+  for the next one (from 2.1.0-ble.8; earlier builds did not read them during a sync).
 
 ## Limits
 

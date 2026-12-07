@@ -10,6 +10,7 @@
 
 #include <esp_timer.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <utility>
@@ -44,6 +45,10 @@ constexpr uint32_t RESPONSE_TIMEOUT_MS = 30000;
 // silence. Each message from the phone restarts it; above the phone's 60 s HTTP read timeout, so a
 // stalled server is reported by the phone rather than guessed at here.
 constexpr uint32_t TRANSFER_IDLE_TIMEOUT_MS = 90UL * 1000UL;
+// While waiting for the next chunk the transfer wakes this often to call the caller's progress
+// callback, which is where the reader's buttons are read during a sync. Short enough that an
+// ordinary press spans two reads (the input debounce needs two).
+constexpr uint32_t TRANSFER_POLL_MS = 50;
 // How long the Bluetooth host task holds back a finished message while the main task is still busy
 // with the previous one (see RxCallbacks::onWrite).
 constexpr uint32_t INBOX_WAIT_MS = 5000;
@@ -500,11 +505,23 @@ int bleSyncLink::streamToFile(const char* kind, const std::string& path, const s
   uint32_t deadline = nowMs() + TRANSFER_IDLE_TIMEOUT_MS;
   transferCancelled.store(false);
   std::string in;
-  while (receive(in, deadline)) {
+  while (true) {
+    // Wait in short slices instead of one long one: between chunks, and while the phone says nothing
+    // at all, the caller still gets its callback and can cancel. The idle deadline is unchanged.
+    const uint32_t now = nowMs();
+    const int32_t left = static_cast<int32_t>(deadline - now);
+    if (left <= 0) break;
+    const uint32_t slice = std::min<uint32_t>(static_cast<uint32_t>(left), TRANSFER_POLL_MS);
+    const bool got = receive(in, now + slice);
+    if (!got) {
+      if (!connected.load()) break;
+      if (progress) progress(written, totalKnown ? total : 0);
+    }
     if (transferCancelled.load()) {
       LOG_INF("BLESYNC", "transfer cancelled at %u bytes", (unsigned)written);
       break;
     }
+    if (!got) continue;
     deadline = nowMs() + TRANSFER_IDLE_TIMEOUT_MS;
     JsonDocument doc;
     if (deserializeJson(doc, in) != DeserializationError::Ok) continue;
