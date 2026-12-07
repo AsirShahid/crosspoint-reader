@@ -185,8 +185,9 @@ private fun RelayScreen(activity: ComponentActivity) {
             Section("Reader") {
                 Text(readerLabel)
                 Text(
-                    "To pair: on the reader set Settings > KOReader Sync > Sync Connection to Phone (Bluetooth), " +
-                        "open a book and choose Sync Progress. While it says Waiting for phone, tap Pair reader.",
+                    "To pair: on the reader set Settings > Connectivity > CrossPoint Sync > Sync Connection to " +
+                        "Phone (Bluetooth), open a book and choose Sync Progress. While it says Waiting for phone, " +
+                        "tap Pair reader.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
