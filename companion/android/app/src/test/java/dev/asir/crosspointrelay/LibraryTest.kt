@@ -187,4 +187,16 @@ class LibraryTest {
         assertEquals("Wi-Fi", viaText("wifi"))
         assertEquals("Bluetooth", viaText("phone"))
     }
+
+    @Test
+    fun activityListsWifiSyncsTheServerSawNewestFirst() {
+        // "Three" went over Wi-Fi at 1796600000; the reader last asked at 1796613300; the phone logged one entry between.
+        val phone = SyncLog.Entry(1796606000_000, true, "Sent One (1.0 MB in 1 min)")
+        val merged = withServerActivity(listOf(phone), library)
+        assertEquals(3, merged.size) // Bluetooth delivery of "One" is not repeated from the server
+        assertEquals("Reader asked for its books over Wi-Fi (firmware 2.1.0-ble.2)", merged[0].text)
+        assertEquals(phone, merged[1])
+        assertEquals("Reader fetched Three (1 KB) over Wi-Fi", merged[2].text)
+        assertEquals(listOf(phone), withServerActivity(listOf(phone), null))
+    }
 }

@@ -166,3 +166,20 @@ fun viaText(via: String?): String = when (via) {
     "phone" -> "Bluetooth"
     else -> ""
 }
+
+/**
+ * The phone log plus what the server saw the reader do by itself. A Wi-Fi Sync Books never passes
+ * through this phone, so without this the Activity list would stop at the last Bluetooth transfer.
+ * Books relayed over Bluetooth are already in [log], so only Wi-Fi deliveries are added.
+ */
+fun withServerActivity(log: List<SyncLog.Entry>, library: Library?): List<SyncLog.Entry> {
+    if (library == null) return log
+    val wifi = library.books.filter { it.sentVia == "wifi" && it.sentAt != null }.map {
+        val size = sizeText(it.bytes)
+        SyncLog.Entry(it.sentAt!! * 1000, true, "Reader fetched ${it.title}" + (if (size.isEmpty()) "" else " ($size)") + " over Wi-Fi")
+    }
+    val seen = library.reader?.takeIf { it.via == "wifi" }?.let {
+        SyncLog.Entry(it.at * 1000, true, "Reader asked for its books over Wi-Fi" + (it.firmware?.let { f -> " (firmware $f)" } ?: ""))
+    }
+    return (log + wifi + listOfNotNull(seen)).sortedByDescending { it.at }
+}

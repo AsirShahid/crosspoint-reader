@@ -69,6 +69,8 @@ private fun RelayRoot(activity: ComponentActivity) {
 
     // A session that just ended may have sent books: load what the server recorded.
     LaunchedEffect(live == null) { if (live == null) LibraryStore.refresh(settings) }
+    // Opening Activity shows what the reader fetched by itself over Wi-Fi since the last look.
+    LaunchedEffect(tab) { if (tab == Tab.ACTIVITY) LibraryStore.refresh(settings) }
 
     val cdm = remember { activity.getSystemService(CompanionDeviceManager::class.java) }
 
@@ -174,7 +176,7 @@ private fun RelayRoot(activity: ComponentActivity) {
                 onRefresh = { LibraryStore.refresh(settings) },
                 onOpenSetup = { tab = Tab.SETUP },
             )
-            Tab.ACTIVITY -> ActivityScreen(log, live)
+            Tab.ACTIVITY -> ActivityScreen(withServerActivity(log, library.library), live)
             Tab.SETUP -> SetupScreen(
                 ui = SetupUi(
                     serverUrl = settings.serverUrl,

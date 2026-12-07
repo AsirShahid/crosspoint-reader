@@ -196,6 +196,7 @@ object LibraryStore {
             val status = KosyncClient(settings).putShelf(latest.mode, latest.picked.map { it.id })
             if (status !in 200..299) {
                 _state.update { it.copy(error = "Could not save your choice (" + problem(status) + "). Showing what the server has.") }
+                SyncLog.add(false, "Could not save your choice (" + problem(status) + ")")
                 val (_, fresh) = KosyncClient(settings).fetchLibrary()
                 if (fresh != null) _state.update { it.copy(library = fresh, loading = false) }
             }
