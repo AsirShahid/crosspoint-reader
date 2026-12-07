@@ -67,8 +67,6 @@ class ProtocolTest {
             override val serverUrl = "https://example.invalid"
             override val username = "u"
             override val authKey = "k"
-            override val inboxToken = "t"
-            override val hasInboxToken = true
             override val hasLogin = true
         })
         assertTrue(c.allowed("GET", "/syncs/progress/abc123?position_kinds=locator,percentage"))

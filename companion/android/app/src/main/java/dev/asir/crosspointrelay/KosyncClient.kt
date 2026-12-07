@@ -61,12 +61,12 @@ class KosyncClient(private val settings: Login) {
     }
 
     /**
-     * Opens a book-transfer stream (protocol 2): GET a path under /inbox/ with the reader's own
-     * Bearer token, handing each body chunk to [onChunk] as it arrives so a large book never has to
-     * sit in memory on the phone.
+     * Opens a book-transfer stream (protocol 2): GET a path under /inbox/, handing each body chunk
+     * to [onChunk] as it arrives so a large book never has to sit in memory on the phone.
      *
-     * [onMeta] runs before the body flows, so the reader learns the status and Content-Length ahead
-     * of the first chunk. Both callbacks are suspend: they write to the BLE link.
+     * Uses the same x-auth-user/x-auth-key headers as a progress call, so no separate inbox token is
+     * needed. [onMeta] runs before the body flows, so the reader learns the status and
+     * Content-Length ahead of the first chunk. Both callbacks are suspend: they write to the BLE link.
      *
      * Returns the HTTP status, or 0 when the server was unreachable and -2 for a refused request.
      * Only GETs under /inbox/ are relayed: the reader can never use the phone as a general proxy.
@@ -76,14 +76,15 @@ class KosyncClient(private val settings: Login) {
         onMeta: suspend (status: Int, length: Long?) -> Unit,
         onChunk: suspend (bytes: ByteArray) -> Boolean,
     ): Int = withContext(Dispatchers.IO) {
-        if (!settings.hasLogin || !settings.hasInboxToken) return@withContext 401
+        if (!settings.hasLogin) return@withContext 401
         if (!path.startsWith("/inbox/") || path.contains("..") || path.length > 200) return@withContext -2
         try {
             val conn = URL(settings.serverUrl + path).openConnection() as HttpURLConnection
             conn.requestMethod = "GET"
             conn.connectTimeout = 10_000
             conn.readTimeout = 60_000
-            conn.setRequestProperty("Authorization", "Bearer " + settings.inboxToken)
+            conn.setRequestProperty("x-auth-user", settings.username)
+            conn.setRequestProperty("x-auth-key", settings.authKey)
             conn.setRequestProperty("User-Agent", "CrossPointRelay/${BuildConfig.VERSION_NAME}")
             val code = conn.responseCode
             val length = conn.getHeaderField("Content-Length")?.toLongOrNull()

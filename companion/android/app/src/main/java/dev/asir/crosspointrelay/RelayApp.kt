@@ -33,12 +33,6 @@ interface Login {
     val serverUrl: String
     val username: String
     val authKey: String
-    /**
-     * The reader's inbox token (INBOX_TOKEN on the server, /plugins/hermes-inbox/config.json on the
-     * card). Only book transfer uses it; progress sync works without it.
-     */
-    val inboxToken: String
-    val hasInboxToken: Boolean
     val hasLogin: Boolean
 }
 
@@ -56,10 +50,6 @@ class Settings(context: Context) : Login {
     override var authKey: String
         get() = prefs.getString("authKey", "") ?: ""
         set(v) = prefs.edit().putString("authKey", v).apply()
-    /** Reader inbox token, for book transfer only. Empty until the user pastes it in. */
-    override var inboxToken: String
-        get() = prefs.getString("inboxToken", "") ?: ""
-        set(v) = prefs.edit().putString("inboxToken", v.trim()).apply()
     var readerAddress: String?
         get() = prefs.getString("readerAddress", null)
         set(v) = prefs.edit().putString("readerAddress", v).apply()
@@ -71,7 +61,6 @@ class Settings(context: Context) : Login {
         set(v) = prefs.edit().putInt("associationId", v).apply()
 
     override val hasLogin: Boolean get() = username.isNotEmpty() && authKey.isNotEmpty()
-    override val hasInboxToken: Boolean get() = inboxToken.isNotEmpty()
 
     companion object {
         const val DEFAULT_SERVER = "https://crosspoint.asir.dev"
