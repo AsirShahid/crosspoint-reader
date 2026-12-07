@@ -107,5 +107,7 @@ inventory of the card: a book deleted on the reader still reads Sent until the n
   app reported each hand-over, and one of the two was in the list of a Wi-Fi sync minutes later, where
   the reader did not ask for it again, so it was on the card. Earlier attempts (relay 0.3.0 and before) were cut off by the phone's 2-minute
   session limit.
-- The reader takes its list when a sync starts. Picks changed in the app during a sync apply to the next
-  Sync Books, not the one running; Back on the reader cancels the running one.
+- The reader takes its list when a sync starts and, from 2.1.0-ble.7, asks again each time the list
+  runs out, so a book picked in the app during a sync joins the same run. A pick removed during a sync
+  does not stop a book that is already queued. Back on the reader stops the running sync (from
+  2.1.0-ble.8).
