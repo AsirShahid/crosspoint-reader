@@ -438,6 +438,9 @@ class GfxRenderer {
   // Settle the full frame after displaying the B/W base and before writing
   // the grayscale planes (no-op on X4).
   void preconditionGrayscale() const;
+  // Settle only the given logical rect (rotated to the panel) before writing a
+  // grayscale plane for it: the apps' partial-refresh path.
+  void preconditionGrayscale(int x, int y, int w, int h) const;
   // Display the framebuffer as the base frame for a grayscale overlay that
   // follows (X3: OEM differential base waveform; others: plain display with
   // `fallback`).

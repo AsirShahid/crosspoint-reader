@@ -1,0 +1,39 @@
+{
+  "_comment": "Written by tools_local/site/publish_emulator.py; read by site/fetch-emulator.mjs during Vercel's build. The bytes live on the GitHub release below rather than in git. Do not hand-edit.",
+  "base": "https://github.com/ma-r-s/crossplay/releases/download/emulator/",
+  "built_from": "3012895e8c517f03606b907ea8a9fedce6d3258d",
+  "files": [
+    {
+      "name": "BUILT_FROM",
+      "asset": "ffbd950edfa3ca4a-BUILT_FROM",
+      "sha256": "ffbd950edfa3ca4a2af5b6a98eb9a4e05e61ff0403b2eb35d16bd9af5cff52b0",
+      "sha256_raw": "facd1ae0fcba176abd8336b9d72db9d0e37542d9b3f29044bd6e94cfd30c9b5b",
+      "bytes": 38,
+      "bytes_raw": 41
+    },
+    {
+      "name": "crossplay.data",
+      "asset": "b9a8d054c0de7e94-crossplay.data",
+      "sha256": "b9a8d054c0de7e94ff5514bd91b37ecc845e71dd7acd438adbe33a7d240f6aea",
+      "sha256_raw": "b26a36936ee4a9937fc7a0d1fa5bfb423c821f3ff8bb93b30de5bb89f51c3531",
+      "bytes": 968270,
+      "bytes_raw": 3642431
+    },
+    {
+      "name": "crossplay.js",
+      "asset": "0e19f41f777725e6-crossplay.js",
+      "sha256": "0e19f41f777725e66af899ba85a5fb33312c4d4e7d6933759499743717cf892d",
+      "sha256_raw": "fe4249fe701a11308927fa75434d1dc5f87ebe67069234dca3edaf6ad131d08a",
+      "bytes": 29619,
+      "bytes_raw": 118029
+    },
+    {
+      "name": "crossplay.wasm",
+      "asset": "91f9cd76bb7d5342-crossplay.wasm",
+      "sha256": "91f9cd76bb7d5342679d2e43e88047347a410d82ad150d4e72c13200a2877988",
+      "sha256_raw": "ff074b826bf2a3c5f8058ac208fe776ae9b4b67e6517845c6a73e6c4f5cf6322",
+      "bytes": 2824043,
+      "bytes_raw": 6384455
+    }
+  ]
+}

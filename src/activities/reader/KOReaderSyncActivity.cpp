@@ -13,6 +13,7 @@
 #include <cassert>
 #include <optional>
 
+#include "DevMode.h"
 #include "Epub/Section.h"
 #include "EpubReaderUtils.h"
 #include "KOReaderCredentialStore.h"
@@ -486,7 +487,7 @@ void KOReaderSyncActivity::performUpload() {
   }
 
   // Drop the radio while user reads the result; full teardown happens at silent reboot.
-  if (!bluetoothActive) esp_wifi_stop();
+  if (!bluetoothActive && !devmode::holdsRadio()) esp_wifi_stop();
 
   if (result != KOReaderSyncClient::OK) {
     {
@@ -563,7 +564,7 @@ void KOReaderSyncActivity::onExit() {
     bleSyncLink::close();
   }
 
-  if (wifiActivated) {
+  if (wifiActivated && !devmode::holdsRadio()) {
     WiFi.disconnect(false);
     delay(30);
     silentRestartToReader();

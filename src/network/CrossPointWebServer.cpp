@@ -6,9 +6,11 @@
 #include <Crypto.h>
 #include <DeviceSecret.h>
 #include <FsHelpers.h>
+#include <HalDisplay.h>
 #include <HalGPIO.h>
 #include <HalMemory.h>
 #include <HalStorage.h>
+#include <HalSystem.h>
 #include <HiddenItems.h>
 #include <I18n.h>
 #include <LibraryBuilder.h>
@@ -19,12 +21,12 @@
 #include <SecureHttpClient.h>
 #include <Utf8.h>
 #include <Util.h>
-#include <VectorFontSupport.h>
 #include <WiFi.h>
 #include <WolfsslCrypto.h>
 #include <base64.h>
 #include <esp_efuse.h>
 #include <esp_efuse_table.h>
+#include <esp_ota_ops.h>
 #include <fcntl.h>
 #include <lwip/sockets.h>
 #include <unistd.h>
@@ -38,29 +40,38 @@
 #include <cstring>
 #include <string_view>
 
+#include "../apps_local/notes/NotesCore.h"
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
+#include "DevInputCommands.h"
+#include "DevMode.h"
+#include "DevSerialBridge.h"
+#include "FirmwareFlasher.h"
 #include "FontInstaller.h"
 #include "OpdsServerStore.h"
 #include "ProtectedPaths.h"
 #include "SdCardFontSystem.h"
 #include "SettingsList.h"
+#include "UpdateSlot.h"
 #include "WebDAVHandler.h"
 #include "WifiCredentialStore.h"
 #include "WifiPowerSaveGuard.h"
-#include "activities/RenderLock.h"
+#include "apps_local/wallpapers/WallpapersCore.h"
 #include "html/FilesPageHtml.generated.h"
 #include "html/FontsPageHtml.generated.h"
 #include "html/HomePageHtml.generated.h"
+#include "html/NotesPageHtml.generated.h"
 #include "html/PluginsPageHtml.generated.h"
 #include "html/RunnerPageHtml.generated.h"
 #include "html/SettingsPageHtml.generated.h"
+#include "html/WallpaperPageHtml.generated.h"
 #include "html/assets/crosspoint_iconSvg.generated.h"
 #include "html/assets/iconsSvg.generated.h"
 #include "html/assets/webCss.generated.h"
 #include "html/js/epub_optimizerJs.generated.h"
 #include "html/js/jszip_minJs.generated.h"
 #include "html/js/plugin_hostJs.generated.h"
+#include "html/js/wallconvertJs.generated.h"
 #include "util/BookCacheUtils.h"
 #include "util/DictionaryRegistry.h"
 #include "util/FirmwareIdentity.h"
@@ -123,7 +134,11 @@ void releaseRequestArguments(WebServer* server) {
   static_cast<CrossPointHttpServer*>(server)->releaseRequestArguments();
 }
 
+constexpr uint16_t UDP_PORTS[] = {54982, 48123, 39001, 44044, 59678};
 constexpr uint16_t LOCAL_UDP_PORT = 8134;
+
+// Where Developer Mode uploads land. Fixed on purpose; see handleDevUploadData.
+constexpr const char* kDevUploadPath = "/.crosspoint/devmode-firmware.bin";
 
 // Static pointer for WebSocket callback (WebSocketsServer requires C-style callback)
 CrossPointWebServer* wsInstance = nullptr;
@@ -251,7 +266,7 @@ bool listContainsKey(const String& list, const char* key) {
 // - HomePageHtml (from html/HomePage.html)
 // - FilesPageHeaderHtml (from html/FilesPageHeader.html)
 // - FilesPageFooterHtml (from html/FilesPageFooter.html)
-CrossPointWebServer::CrossPointWebServer() {}
+CrossPointWebServer::CrossPointWebServer(Surface surface) : surface(surface) {}
 
 CrossPointWebServer::~CrossPointWebServer() { stop(); }
 
@@ -371,7 +386,7 @@ class CrossPointWebServer::RouteHandler final : public RequestHandler {
   CrossPointWebServer& owner_;
 };
 
-void CrossPointWebServer::begin(GfxRenderer& renderer) {
+void CrossPointWebServer::begin() {
   if (running) {
     LOG_DBG("WEB", "Web server already running");
     return;
@@ -380,17 +395,11 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   // Check if we have a valid network connection (either STA connected or AP mode)
   const wifi_mode_t wifiMode = WiFi.getMode();
   const bool isStaConnected = (wifiMode & WIFI_MODE_STA) && (WiFi.status() == WL_CONNECTED);
-  const bool isInApMode = (wifiMode & WIFI_MODE_AP) != 0;
+  const bool isInApMode = (wifiMode & WIFI_MODE_AP) && (WiFi.softAPgetStationNum() >= 0);  // AP is running
 
   if (!isStaConnected && !isInApMode) {
     LOG_DBG("WEB", "Cannot start webserver - no valid network (mode=%d, status=%d)", wifiMode, WiFi.status());
     return;
-  }
-
-  {
-    RenderLock lock;
-    // Any transfer route can replace or delete a file that a loaded font reads.
-    sdFontSystem.releaseForStorage(renderer);
   }
 
   // Store AP mode flag for later use (e.g., in handleStatus)
@@ -422,7 +431,17 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   // Add Access-Control-Allow-* headers to every response so web-based clients
   // and PWAs on other origins can use the HTTP API. Preflight OPTIONS requests
   // are answered in handleNotFound().
-  server->enableCORS(true);
+  // NOT on the Developer Mode surface. This core's enableCORS sends
+  // Access-Control-Allow-Origin/Methods/Headers: *, which lets any page the
+  // user happens to visit both call these routes AND READ THE REPLIES. That
+  // turns a six-digit code into something grindable from a drive-by tab
+  // rather than from the LAN, and the reply to a successful guess hands over
+  // the token. The reader's own web UI is a browser page and needs CORS; the
+  // dev API's client is curl and does not.
+  // Full only. WallpapersOnly serves its own page to its own origin, so CORS
+  // would only widen who may read the replies, and DeveloperOnly deliberately
+  // withholds it (see below).
+  if (isFull()) server->enableCORS(true);
 
   // Redirect captive-portal checks to the home page so the OS opens it (see
   // https://en.wikipedia.org/wiki/Captive_portal#Detection). This runs before
@@ -440,30 +459,101 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   }
 
   // Setup routes
-  LOG_DBG("WEB", "Setting up routes...");
-  server->addHandler(new RouteHandler(*this));  // Deleted with the WebServer (stop() resets it)
+  LOG_DBG("WEB", "Setting up routes (%s)...",
+          isFull() ? "full" : (isDev() ? "developer mode only" : (isNotes() ? "notes only" : "wallpapers only")));
+  // The reader's whole surface is one table-driven handler (RouteHandler
+  // above). The other surfaces register their few routes below; none of them
+  // overlaps a path in that table except /api/status, which the table carries
+  // on the Full surface.
+  if (isFull()) {
+    server->addHandler(new RouteHandler(*this));  // Deleted with the WebServer (stop() resets it)
+  }
+
+  if (isWallpapers()) {
+    server->on("/w", HTTP_GET, [this] { handleWallpaperPage(); });
+    server->on("/js/wallconvert.js", HTTP_GET, [this] { handleWallpaperScript(); });
+    // HTTP_PUT for the same structural reason /api/dev/upload is: this core
+    // hands ONE callback to both the multipart and the raw paths with nothing
+    // to tell them apart, and calling server->upload() in raw mode dereferences
+    // a null _currentUpload and reboots. PUT makes canUpload() unreachable, so
+    // only the raw path can ever fire.
+    server->on("/w/upload", HTTP_PUT, [this] { handleWallpaperUpload(); }, [this] { handleWallpaperUploadData(); });
+  }
+
+  if (isNotes()) {
+    server->on("/n", HTTP_GET, [this] { handleNotesPage(); });
+    server->on("/n/text", HTTP_GET, [this] { handleNotesText(); });
+    // PUT rather than POST for the same reason /w/upload is: this core hands
+    // one callback to both the multipart and the raw paths with nothing to tell
+    // them apart. A note is small enough to arrive as a plain body, so there is
+    // no raw handler at all here -- server->arg("plain") is the whole read.
+    server->on("/n/text", HTTP_PUT, [this] { handleNotesSave(); });
+  }
+
+  // The developer surface. Present for Full and DeveloperOnly and DELIBERATELY
+  // NOT for WallpapersOnly or NotesOnly: these routes flash firmware, and the whole point of
+  // that surface is that its address is printed in a QR code for anyone in the
+  // room to scan. "Always present" was true when there were two surfaces; a
+  // third one that quietly inherited a flashing API would be the worst kind of
+  // default. /api/status carries no secrets and is how a script finds a device
+  // before it has a token, so it rides along with them (RouteHandler already
+  // answers it on the Full surface).
+  if (isFull() || isDev()) {
+    if (!isFull()) server->on("/api/status", HTTP_GET, [this] { handleStatus(); });
+    server->on("/api/dev/pair", HTTP_POST, [this] { handleDevPair(); });
+    server->on("/api/dev/flash", HTTP_POST, [this] { handleDevFlash(); });
+    // HTTP_PUT, and that is load-bearing rather than taste. This core's
+    // FunctionRequestHandler hands the SAME callback to both the upload path and
+    // the raw path, with nothing passed in to tell them apart -- and calling
+    // server->upload() while the server is in raw mode dereferences a null
+    // _currentUpload and reboots the device. Registering as PUT makes canUpload()
+    // structurally unreachable (it requires HTTP_POST), so only the raw path can
+    // ever fire and there is one mode to write for instead of two to distinguish.
+    server->on("/api/dev/upload", HTTP_PUT, [this] { handleDevUpload(); }, [this] { handleDevUploadData(); });
+    server->on("/api/dev/disable", HTTP_POST, [this] { handleDevDisable(); });
+    server->on("/api/dev/crash", HTTP_GET, [this] { handleDevCrash(); });
+    server->on("/api/dev/log", HTTP_GET, [this] { handleDevLog(); });
+#if CROSSPOINT_DEV_SERIAL_BRIDGE
+    // Driving the device, over the transport that needs no cable. Gated on the
+    // same flag as the injector itself, so a release build carries neither the
+    // routes nor the per-frame input overlay they schedule onto.
+    server->on("/api/dev/input", HTTP_POST, [this] { handleDevInput(); });
+    server->on("/api/dev/screen", HTTP_GET, [this] { handleDevScreen(); });
+    server->on("/api/dev/serial", HTTP_GET, [this] { handleDevSerial(); });
+#endif
+
+  }  // isFull() || isDev()
   server->onNotFound([this] { handleNotFound(); });
   LOG_DBG("WEB", "[MEM] Free heap after route setup: %d bytes", ESP.getFreeHeap());
 
   // Collect WebDAV headers and register handler
-  // If-None-Match is collected so static pages and plugin files can answer conditional GETs with 304,
-  // and Host for the captive-portal check
-  const char* collectedHeaders[] = {"Depth",      "Destination", "Overwrite",     "If",
-                                    "Lock-Token", "Timeout",     "If-None-Match", "Host"};
-  server->collectHeaders(collectedHeaders, 8);
-  server->addHandler(new WebDAVHandler());  // Note: WebDAVHandler will be deleted by WebServer when server is stopped
-  LOG_DBG("WEB", "WebDAV handler initialized");
+  // X-Dev-Token rides along here: Arduino's WebServer only retains headers it
+  // was told to collect, so without this hasHeader() is always false and every
+  // paired request looks unpaired. If-None-Match is collected so static pages
+  // and plugin files can answer conditional GETs with 304, and Host for the
+  // captive-portal check.
+  const char* collectedHeaders[] = {"Depth",   "Destination",   "Overwrite", "If",         "Lock-Token",
+                                    "Timeout", "If-None-Match", "Host",      "X-Dev-Token"};
+  server->collectHeaders(collectedHeaders, 9);
+  if (isFull()) {
+    server->addHandler(new WebDAVHandler());  // deleted by WebServer when the server is stopped
+    LOG_DBG("WEB", "WebDAV handler initialized");
+  }
 
   server->begin();
 
-  // Start WebSocket server for fast binary uploads
-  LOG_DBG("WEB", "Starting WebSocket server on port %d...", wsPort);
-  wsServer.reset(new WebSocketsServer(wsPort));
-  std::fill(std::begin(wsLastActivity), std::end(wsLastActivity), 0);
-  wsInstance = const_cast<CrossPointWebServer*>(this);
-  wsServer->begin();
-  wsServer->onEvent(wsEventCallback);
-  LOG_DBG("WEB", "WebSocket server started");
+  if (isFull()) {
+    // Fast binary uploads for the file manager. Dev mode uploads over plain
+    // HTTP instead, which is one fewer listening port for the surface that
+    // stays up the longest.
+    LOG_DBG("WEB", "Starting WebSocket server on port %d...", wsPort);
+    wsServer.reset(new WebSocketsServer(wsPort));
+    std::fill(std::begin(wsLastActivity), std::end(wsLastActivity), 0);
+    wsInstance = const_cast<CrossPointWebServer*>(this);
+    wsServer->begin();
+    wsServer->onEvent(wsEventCallback);
+    LOG_DBG("WEB", "WebSocket server started");
+  }
 
   openDiscoverySocket();
   LOG_DBG("WEB", "Discovery UDP %s on port %d", discoverySocket >= 0 ? "enabled" : "failed", LOCAL_UDP_PORT);
@@ -582,8 +672,6 @@ void CrossPointWebServer::stop() {
 }
 
 void CrossPointWebServer::handleClient() {
-  static unsigned long lastDebugPrint = 0;
-
   // Check running flag FIRST before accessing server
   if (!running) {
     return;
@@ -595,11 +683,13 @@ void CrossPointWebServer::handleClient() {
     return;
   }
 
-  // Print debug every 10 seconds to confirm handleClient is being called
-  if (millis() - lastDebugPrint > 10000) {
-    LOG_DBG("WEB", "handleClient active, server running on port %d", port);
-    lastDebugPrint = millis();
-  }
+  // No heartbeat. It fired every 10 seconds and said only that a loop was
+  // still looping -- and the RTC log ring is SIXTEEN lines, so it flushed the
+  // ring every 160 seconds. That made /api/dev/log and /api/dev/crash useless
+  // for anything that happened more than two and a half minutes ago: a real
+  // diagnosis of a wedged cable was overwritten by a heartbeat while it was
+  // still being read. A log line that only says "still running" is worth less
+  // than the sixteenth of the ring it costs.
 
   server->handleClient();
   // WebServer otherwise keeps the last request's argument strings allocated
@@ -652,6 +742,10 @@ void CrossPointWebServer::answerDiscovery() const {
   buffer[len] = '\0';
   if (strcmp(buffer, "hello") != 0) return;
   const char* hostname = WiFi.getHostname();
+  // A discovery handshake, not a label. Two things match this leading token to
+  // recognise the device: upstream's crosspoint_reader Calibre plugin, and the
+  // fork's OWN scripts_local/wifi-flash.sh. Renaming it would break wireless
+  // flashing, which is the surprising half.
   char message[96];
   const int messageLen = snprintf(message, sizeof(message), "crosspoint (on %s);%u",
                                   hostname && hostname[0] ? hostname : "crosspoint", static_cast<unsigned>(wsPort));
@@ -734,8 +828,6 @@ void CrossPointWebServer::handleStatus() const {
   doc["rssi"] = apMode ? 0 : WiFi.RSSI();
   doc["freeHeap"] = ESP.getFreeHeap();
   doc["uptime"] = millis() / 1000;
-  // Tells the EPUB optimizer to keep the book's TTF/OTF fonts (BookFontSystem).
-  doc["embeddedFonts"] = CROSSPOINT_VECTOR_FONTS != 0;
   // ?plugin=<name> adds a stable device ID for that plugin: sha256(secret ||
   // name). Not reversible to any hardware ID, and different per plugin.
   String plugin = server->arg("plugin");
@@ -1188,7 +1280,6 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
         if (!filePath.endsWith("/")) filePath += "/";
         filePath += state.fileName;
         clearBookCache(filePath.c_str());
-        sleepImageChanged(filePath.c_str());
         if (library::isLibraryBookFile(filePath.c_str())) library::markLibraryIndexDirty();
       }
     }
@@ -1350,7 +1441,6 @@ void CrossPointWebServer::handleRename() const {
   const bool success = ClippingStore::moveBook(itemPath.c_str(), newPath.c_str());
 
   if (success) {
-    sleepImageChanged(newPath.c_str());
     LOG_DBG("WEB", "Renamed file: %s -> %s", itemPath.c_str(), newPath.c_str());
     server->send(200, "text/plain", "Renamed successfully");
   } else {
@@ -1449,7 +1539,6 @@ void CrossPointWebServer::handleMove() const {
   const bool success = ClippingStore::moveBook(itemPath.c_str(), newPath.c_str());
 
   if (success) {
-    sleepImageChanged(newPath.c_str());
     LOG_DBG("WEB", "Moved file: %s -> %s", itemPath.c_str(), newPath.c_str());
     server->send(200, "text/plain", "Moved successfully");
   } else {
@@ -1605,8 +1694,7 @@ void CrossPointWebServer::handleGetSettings() const {
     doc.clear();
     doc["key"] = s.key;
     doc["name"] = I18N.get(s.nameId);
-    // No category: persisted and readable by plugins, but not a row on the settings page.
-    if (s.category != StrId::STR_NONE_OPT) doc["category"] = I18N.get(s.category);
+    doc["category"] = I18N.get(s.category);
 
     switch (s.type) {
       case SettingType::TOGGLE: {
@@ -1703,24 +1791,17 @@ void CrossPointWebServer::handlePostSettings() {
   std::vector<DictionaryEntry> dictionaries;
   DictionaryRegistry::discover(dictionaries);
   const auto& settings = getSettingsList(&sdFontSystem.registry(), &dictionaries);
-
-  // Checked before any setting changes: the copy into a fixed buffer would silently cut a
-  // long value, or one with an embedded NUL.
-  for (const auto& s : settings) {
-    if (!s.key || s.webHidden || s.type != SettingType::STRING || s.stringSetter || s.stringMaxLen == 0) continue;
-    if (!doc[s.key].is<const char*>()) continue;
-    const std::string val = doc[s.key].as<std::string>();
-    if (val.size() >= s.stringMaxLen || val.find('\0') != std::string::npos) {
-      server->send(400, "text/plain",
-                   String(I18N.get(s.nameId)) + ": at most " + String(s.stringMaxLen - 1) + " bytes, no NUL");
-      return;
-    }
-  }
-
   int applied = 0;
+
   for (const auto& s : settings) {
     if (!s.key || s.webHidden) continue;
     if (!doc[s.key].is<JsonVariant>()) continue;
+    if (isLocalOnlySetting(s.key)) {
+      // Not merely ignored -- said out loud, because a silent no-op on a
+      // security-relevant write is indistinguishable from it having worked.
+      LOG_ERR("WEB", "refused a network write to local-only setting '%s'", s.key);
+      continue;
+    }
 
     switch (s.type) {
       case SettingType::TOGGLE: {
@@ -2139,39 +2220,30 @@ bool CrossPointWebServer::rejectIfPluginsDisabled() const {
   return true;
 }
 
-// GET /api/plugins -> all installed plugins, including native-only plugins.
-// Browser hosts check hasPluginJs before loading a script.
+// GET /api/plugins -> [{ "name", "title", "mount" }, ...]. Only plugins with a
+// plugin.js are listed (the page loads it); optional manifest.json supplies the
+// title and mount point.
 void CrossPointWebServer::handlePluginList() const {
   JsonDocument doc;
   JsonArray arr = doc.to<JsonArray>();
-  JsonDocument filter;
-  for (const char* field : {"title", "version", "author", "mount"}) filter[field] = true;
 
   for (const auto& e : PluginLocations::scanPlugins()) {
+    if (!e.hasPluginJs) continue;
     JsonObject obj = arr.add<JsonObject>();
     obj["name"] = e.name;
     obj["dir"] = e.dir;         // the plugin keeps its own files here
     obj["title"] = e.name;      // overridden by manifest below
     obj["mount"] = "settings";  // default mount point
-    obj["hasPluginJs"] = e.hasPluginJs;
-    const auto readMetadata = [&](const char* filename) {
-      std::string raw;
-      const size_t maxBytes = strcmp(filename, "manifest.json") == 0 ? 64 * 1024 : 8192;
-      if (!Storage.readFileToString("WEB", e.dir + "/" + filename, maxBytes, raw)) return;
-      JsonDocument metadata;
-      if (deserializeJson(metadata, raw, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return;
-      for (const char* field : {"title", "version", "author", "mount"}) {
-        if (metadata[field].is<const char*>()) obj[field] = metadata[field].as<String>();
+    std::string manifest;
+    if (e.hasManifest && Storage.readFileToString("WEB", e.dir + "/manifest.json", 64 * 1024, manifest)) {
+      JsonDocument m;
+      if (deserializeJson(m, manifest) == DeserializationError::Ok) {
+        if (m["title"].is<const char*>()) obj["title"] = m["title"];
+        if (m["mount"].is<const char*>()) obj["mount"] = m["mount"];
       }
-    };
-    if (e.hasManifest) readMetadata("manifest.json");
-    if (e.hasDevice) readMetadata("device.json");
+    }
   }
 
-  if (doc.overflowed()) {
-    server->send(503, "application/json", "{\"error\":\"out of memory\"}");
-    return;
-  }
   sendJson(doc);
 }
 
@@ -2602,6 +2674,7 @@ void CrossPointWebServer::handleFetch() {
   size_t nextHeapLog = written;
   bool sdFull = false;
   bool segmentBoundary = false;
+  bool rangeUnsupported = false;
   const unsigned long fetchStartedAt = millis();
   unsigned long lastBrowserHeartbeat = fetchStartedAt;
   bool browserResponseStarted = false;
@@ -2660,16 +2733,14 @@ void CrossPointWebServer::handleFetch() {
     return true;
   };
   sink.rewind = [&] {
-    // Range ignored: the body restarts from byte 0, so rewrite the .part from
-    // this one response. A later segment would restart again, so finish the
-    // whole body in this request.
+    // Range ignored: the body restarts from byte 0, which only a transfer
+    // that has not yet reported progress to the browser can follow.
     if (requestedOffset > 0) {
-      LOG_INF("WEB", "Fetch Range ignored at %u; downloading the whole body", (unsigned)requestedOffset);
-      segmentLimit = 0;
+      rangeUnsupported = true;
+      return false;
     }
     file.close();
     written = 0;
-    nextHeapLog = 0;
     return Storage.openFileForWrite("PLG", part, file);
   };
   // A failed single request's first bytes, so the plugin can tell why. The
@@ -2682,7 +2753,7 @@ void CrossPointWebServer::handleFetch() {
     return false;  // never aborts; only feeds
   };
   const auto configureClient = [](freeink::SecureHttpClient& http) {
-    http.setUserAgent("CrossPoint");
+    http.setUserAgent("CrossPlay");
     // The SecureNet transport ships no CA bundle, so peer verification always
     // fails (wolfSSL -188); skip it like HttpDownloader does. Traffic stays
     // TLS-encrypted, just unauthenticated — matching the prior library-lending flow.
@@ -2754,7 +2825,7 @@ void CrossPointWebServer::handleFetch() {
   if (!complete && ok2xx && !midSegment) {
     Storage.remove(part.c_str());
     char msg[96];
-    const char* error = sdFull ? "sd write failed" : "download truncated";
+    const char* error = sdFull ? "sd write failed" : rangeUnsupported ? "range unsupported" : "download truncated";
     // complete:false matters once the heartbeat has committed HTTP 200 chunked:
     // it is the only signal fetchToSd()'s resume loop still sees on this path
     // (it then detects zero progress and throws instead of returning success).
@@ -2776,9 +2847,8 @@ void CrossPointWebServer::handleFetch() {
     Storage.remove(part.c_str());
     complete = false;
     resp["error"] = "sd write failed";
-  } else if (complete) {
-    sleepImageChanged(dest.c_str());
-    if (library::isLibraryBookFile(dest)) library::markLibraryIndexDirty();
+  } else if (complete && library::isLibraryBookFile(dest)) {
+    library::markLibraryIndexDirty();
   }
   resp["status"] = status;
   resp["bytes"] = written;
@@ -2861,9 +2931,8 @@ void CrossPointWebServer::handlePluginFsUpload() {
         fail(400, "empty body");
       } else if (!Storage.replaceFile(st.tmp.c_str(), st.path.c_str())) {
         fail(500, "sd write failed");
-      } else {
-        sleepImageChanged(st.path.c_str());
-        if (library::isLibraryBookFile(st.path)) library::markLibraryIndexDirty();
+      } else if (library::isLibraryBookFile(st.path)) {
+        library::markLibraryIndexDirty();
       }
       return;
     case UPLOAD_FILE_ABORTED:
@@ -3529,4 +3598,681 @@ void CrossPointWebServer::handleFontDelete() {
     server->send(500, "application/json", "{\"error\":\"Delete failed\"}");
     LOG_ERR("WEB", "Failed to delete font family: %s", familyName);
   }
+}
+
+// Settings a network client must never be able to change, however
+// authenticated the surface feels.
+//
+// The settings list drives the menu, the on-disk JSON AND the web API from one
+// entry, which is exactly why devMode had to be excluded by hand: adding the
+// toggle gave it a web setter for free, and that setter lives on the reader's
+// UNAUTHENTICATED web UI. Anyone on the network, while the transfer screen was
+// open, could have switched Developer Mode on permanently and across reboots --
+// using the temporary surface to enable the persistent one. Turning this device
+// into a development device is a decision made at the device.
+bool CrossPointWebServer::isLocalOnlySetting(const char* key) { return key && strcmp(key, "devMode") == 0; }
+
+// Every /api/dev/ route except pairing goes through here first.
+//
+// Two conditions, and the order matters for what a stranger can learn: dev mode
+// off is reported as 404, indistinguishable from a build that has no such
+// route, so scanning a network tells you nothing about which devices could be
+// turned into targets. Only once dev mode is on does a wrong token get a 401.
+bool CrossPointWebServer::devTokenOk() const {
+  if (!devmode::status().enabled) return false;
+  std::string token;  // header only; see devAuthorised()
+  if (server->hasHeader("X-Dev-Token")) token = server->header("X-Dev-Token").c_str();
+  return devmode::tokenValid(token);
+}
+
+bool CrossPointWebServer::devAuthorised() {
+  const auto st = devmode::status();
+  if (!st.enabled) {
+    server->send(404, "text/plain", "not found\n");
+    return false;
+  }
+  // Header only. Accepting ?token= made every follow-up call a CORS-simple
+  // request that a page could issue without a preflight; requiring a custom
+  // header means a browser must preflight, and with CORS off on this surface
+  // the preflight fails. curl is unaffected.
+  std::string token;
+  if (server->hasHeader("X-Dev-Token")) token = server->header("X-Dev-Token").c_str();
+  if (!devmode::tokenValid(token)) {
+    // Deliberately not logged. This is reachable by anyone on the network, and
+    // logPrintf writes every level into a 16-line RTC ring -- so an
+    // unauthenticated client could erase the pre-panic tail that /api/dev/crash
+    // exists to deliver, sixteen requests in, from a page the owner merely
+    // visited. The 401 tells the caller everything the log would have.
+    server->send(401, "text/plain", "pair first: POST /api/dev/pair with the code on the device\n");
+    return false;
+  }
+  return true;
+}
+
+// Exchange the six digits shown on the device for a token.
+//
+// Rate-limited and self-rotating; see devmode::pair().
+//
+// An earlier version argued no limit was needed because "the window is a person
+// standing at the device". That was wrong twice over on this branch: dev mode
+// keeps the device awake indefinitely, so the window is however long the toggle
+// is on, and CORS made the endpoint reachable from any page the user visits
+// rather than only from the LAN.
+void CrossPointWebServer::handleDevPair() {
+  const auto st = devmode::status();
+  if (!st.enabled) {
+    server->send(404, "text/plain", "not found\n");
+    return;
+  }
+  std::string code;
+  if (server->hasArg("code")) code = server->arg("code").c_str();
+  // BEFORE pair(), not after. pair() mutates the window on every evaluated
+  // guess, so asking afterwards always finds one open and every refusal became
+  // a 429 -- telling someone who had simply mistyped that "the code you have is
+  // fine, wait 30s", which is the exact inversion of the advice this was added
+  // to fix. Read it first: non-zero here means the attempt was never looked at.
+  const unsigned long retry = devmode::pairRetryInMs();
+  const std::string token = devmode::pair(code);
+  if (token.empty()) {
+    // Distinguish "wrong" from "closed". They are the same empty return, and
+    // saying "wrong code" to someone holding the RIGHT code -- because a flood,
+    // or their own earlier typos, closed the window -- sends them to re-read six
+    // digits that were already correct.
+    if (retry > 0) {
+      server->send(429, "text/plain",
+                   "not checked: pairing is rate-limited for another " + String(retry) +
+                       "ms. The code on the screen has NOT changed -- wait and send the same one.\n");
+    } else {
+      server->send(401, "text/plain", "wrong code\n");
+    }
+    return;
+  }
+  JsonDocument doc;
+  doc["token"] = token;
+  doc["device"] = BoardConfig::ACTIVE.name;
+  doc["version"] = CROSSPOINT_VERSION;
+  String out;
+  serializeJson(doc, out);
+  server->send(200, "application/json", out);
+}
+
+// Switch Developer Mode off, from the computer.
+//
+// This exists because the obvious way to close a device does not work and the
+// script used to claim it did. Flashing a release image does NOT turn Developer
+// Mode off: the setting is a field in /.crosspoint/settings.json ON THE SD CARD,
+// and flashing replaces the firmware, not the card. Worse, every build now
+// carries these routes -- that is the whole point of it being a runtime setting
+// -- so a device flashed "back to a release" kept joining Wi-Fi and kept
+// answering /api/dev/flash while its owner believed it had been closed.
+//
+// Applied immediately: saveToFile() persists it, and devmode::update() sees the
+// setting change on the next loop and tears the server and the radio down.
+void CrossPointWebServer::handleDevDisable() {
+  if (!devAuthorised()) return;
+  SETTINGS.devMode = 0;
+  SETTINGS.saveToFile();
+  LOG_INF("DEVMODE", "switched off by a paired client");
+  server->send(200, "text/plain", "OK developer mode off\n");
+}
+
+// What the device remembers about the last time it died.
+//
+// Nothing here is captured for this endpoint; all of it already existed and was
+// only reachable by standing in front of the device. HalSystem keeps the panic
+// message and a stack backtrace in RTC_NOINIT memory, and Logging keeps the
+// last lines in a second RTC_NOINIT ring with a magic word guarding against
+// cold-boot garbage. Both survive the reset that a panic causes, which is the
+// whole reason they are in RTC memory rather than the heap.
+//
+// The log tail matters more than the backtrace most of the time: a backtrace
+// says where it died, the preceding lines say what it was doing.
+//
+// READ-ONLY. Fetching a crash report must not destroy it -- two people
+// debugging the same device would otherwise race, and the first curl would win
+// and the second would see a healthy device. Clearing stays where it was: the
+// on-device crash screen, when a human dismisses it.
+void CrossPointWebServer::handleDevCrash() {
+  if (!devAuthorised()) return;
+
+  JsonDocument doc;
+  const bool corrupt = sanitizeLogHead();
+  doc["panicked"] = HalSystem::isRebootFromPanic();
+  doc["panic"] = HalSystem::getPanicInfo(true);
+  // A corrupt ring is reported rather than hidden: an empty "logs" that means
+  // "nothing was logged" and one that means "RTC memory was garbage" are
+  // different findings, and guessing between them wastes a debugging session.
+  doc["logsValid"] = !corrupt;
+  doc["logs"] = corrupt ? "" : getLastLogs();
+  doc["uptime"] = millis() / 1000;
+  doc["version"] = CROSSPOINT_VERSION;
+
+  String out;
+  serializeJson(doc, out);
+  server->send(200, "application/json", out);
+}
+
+// The same ring, for a device that has not crashed. Sixteen lines is short; it
+// is what fits in RTC memory beside the panic buffers, and it is deliberately
+// the same buffer as the crash report so there is one thing to reason about
+// rather than two that can disagree.
+void CrossPointWebServer::handleDevLog() {
+  if (!devAuthorised()) return;
+  if (sanitizeLogHead()) {
+    server->send(200, "text/plain", "");
+    return;
+  }
+  server->send(200, "text/plain", getLastLogs().c_str());
+}
+
+#if CROSSPOINT_DEV_SERIAL_BRIDGE
+// One input command per request, in the same words the serial bridge takes:
+// TAP x y [holdMs] / LONG x y / SWIPE x0 y0 x1 y1 [ms] / BTN NAME [holdMs].
+//
+// The body is the command, not a JSON envelope. It is what a person types into
+// curl and what drive.py already speaks, and a second encoding of four verbs
+// would be two things to keep in step for no reader's benefit.
+void CrossPointWebServer::handleDevInput() {
+  if (!devAuthorised()) return;
+  // The content type is load-bearing, and there is no recovering from the wrong
+  // one. This core only keeps a body whole under arg("plain") when it is NOT
+  // form-encoded; for application/x-www-form-urlencoded it runs the body
+  // through _parseArguments, which bails at the first field with no '=' and
+  // leaves args() == 0. An input command never contains '=', so a body sent the
+  // way `curl -d` and Python's urllib send it by default is not merely
+  // misplaced, it is gone. Say so in the error rather than guessing.
+  const String body = server->arg("plain");
+  if (body.isEmpty()) {
+    server->send(400, "text/plain",
+                 "ERR body must be one command, e.g. TAP 400 240\n"
+                 "    send it as Content-Type: text/plain -- a form-encoded body is\n"
+                 "    parsed away by the HTTP core before this handler sees it:\n"
+                 "      curl -H 'Content-Type: text/plain' --data-binary 'TAP 400 240' ...\n");
+    return;
+  }
+  // Trim, so a trailing newline from `curl --data-binary @file` is not an
+  // argument. The injector's vocabulary is line-oriented; the transport is not.
+  String line = body;
+  line.trim();
+  char reply[96];
+  const bool okay = devinput::runCommand(line.c_str(), reply, sizeof(reply));
+  // Refusals only, and not at DBG either: addToLogRingBuffer() is called for
+  // EVERY level (Logging.cpp:75), and these routes exist only in the envs that
+  // set LOG_LEVEL=2 -- so demoting an accepted tap to LOG_DBG changes the tag
+  // and nothing else. The RTC ring is 16 lines and it is the only diagnostic
+  // channel a Wi-Fi driver has; sixteen accepted taps would still erase whatever
+  // the driver was trying to read. The OK is already in the response the caller
+  // just read, so it carries nothing the caller does not have. A refusal does.
+  if (!okay) LOG_INF("WEB", "dev input refused: %s -> %s", line.c_str(), reply);
+  // 409 rather than 400 for "busy": the command was well formed and will work
+  // when the previous event finishes, which is a retry, not a fix.
+  const int code = okay ? 200 : (strncmp(reply, "ERR busy", 8) == 0 ? 409 : 400);
+  server->send(code, "text/plain", String(reply) + "\n");
+}
+
+// The serial transport's TX counters, over Wi-Fi.
+//
+// The whole point: when the cable wedges, CMD:CDCSTAT is unreachable by
+// definition, and the RTC log ring is sixteen lines. This is the only way to
+// ask a device with a dead cable what its cable did.
+void CrossPointWebServer::handleDevSerial() {
+  if (!devAuthorised()) return;
+  // 256: eight uint32 counters at their widest already ran to 145 characters,
+  // so 128 truncated silently -- snprintf is safe, but the line it produced was
+  // not the line it claimed to be.
+  char line[256];
+  devbridge::txStatsLine(line, sizeof(line));
+  server->send(200, "text/plain", String(line) + "\n");
+}
+
+// The framebuffer as it stands, 1bpp, row-major, MSB leftmost -- the same bytes
+// the serial bridge streams, so one host-side decoder serves both.
+//
+// Unlike the serial path this arrives whole rather than truncated, because TCP
+// has no equivalent of the CDC ring that drops what will not fit. It is still
+// chunked on the way out, for the reason given at the write loop below.
+void CrossPointWebServer::handleDevScreen() {
+  if (!devAuthorised()) return;
+  const uint8_t* fb = display.getFrameBuffer();
+  if (fb == nullptr) {
+    server->send(503, "text/plain", "ERR no framebuffer\n");
+    return;
+  }
+  const size_t size = display.getBufferSize();
+  // Width and height are not in the payload, so say them where a host decoder
+  // can read them. Queued before send(), which is what emits the header block.
+  //
+  // From the DISPLAY, not from BoardConfig: the host multiplies these to check
+  // the length it got, so they have to be the geometry that produced the byte
+  // count. The two agree on both device envs today, but the SDK has boards
+  // whose silicon frame and framebuffer frame differ, and there the mismatch
+  // would reject every screenshot as short.
+  server->sendHeader("X-Panel-Width", String(display.getDisplayWidth()));
+  server->sendHeader("X-Panel-Height", String(display.getDisplayHeight()));
+  server->setContentLength(size);
+  server->send(200, "application/octet-stream", "");
+
+  // Chunked, watchdog-fed, and stopping on a dead peer -- the same shape as
+  // handleDownload above, and for the same reason. NetworkClient::write resets
+  // its retry budget on every partial send, so one 48KB call against a peer
+  // that trickles can hold this loop indefinitely; handleClient() runs on the
+  // main loop, so that is the whole UI frozen, not a slow download.
+  NetworkClient client = server->client();
+  size_t sent = 0;
+  while (sent < size) {
+    resetTaskWatchdogIfSubscribed();
+    const size_t wrote = client.write(fb + sent, size - sent > 4096 ? 4096 : size - sent);
+    if (wrote == 0) break;  // peer gone; the short body is the honest answer
+    sent += wrote;
+  }
+  client.clear();
+  if (sent < size) LOG_ERR("WEB", "screen: client took %u of %u bytes", sent, size);
+}
+#endif  // CROSSPOINT_DEV_SERIAL_BRIDGE
+
+// Upload straight to the card, token-gated, so Developer Mode never has to
+// expose the file manager to move a firmware image across.
+//
+// Streams in chunks like every other upload path here; the body is 6MB and will
+// not fit anywhere else. The destination is fixed rather than caller-chosen: an
+// authenticated endpoint that writes an arbitrary path is a worse primitive
+// than one that writes the only path this feature needs.
+// ---------------------------------------------------------------------------
+// The Wallpapers surface: one page, its script, and one upload.
+// ---------------------------------------------------------------------------
+
+// One screen of text a person typed, with room to spare. A page left open on a
+// laptop can paste a book, and this is the only door a client can push bytes
+// through.
+constexpr size_t kNotesMaxBytes = 16 * 1024;
+
+void CrossPointWebServer::handleNotesPage() const {
+  sendStaticContent(server.get(), NotesPageHtml, sizeof(NotesPageHtml), NotesPageHtmlETag, "text/html");
+}
+
+void CrossPointWebServer::handleNotesText() {
+  if (notesPath.empty()) {
+    server->send(503, "text/plain", "No note is open on the reader.");
+    return;
+  }
+  // The name rides in a header rather than in the body, so the body is the note
+  // and nothing else: a page that has to strip a prelude off the text it shows
+  // is one bug away from saving the prelude back into the file.
+  String encoded;
+  for (const char c : notesName) {
+    if (static_cast<unsigned char>(c) < 0x80 && (isalnum(c) || c == '-' || c == '_' || c == '.' || c == ' ')) {
+      encoded += c;
+    } else {
+      char hex[4];
+      std::snprintf(hex, sizeof(hex), "%%%02X", static_cast<unsigned char>(c));
+      encoded += hex;
+    }
+  }
+  server->sendHeader("X-Note-Name", encoded);
+  // The page draws tick boxes, and writes them back, only for a list. It used
+  // to do both for everything, so saving a NOTE from a phone turned its
+  // paragraphs into a list.
+  server->sendHeader("X-Note-Kind", notesIsList ? "list" : "note");
+  server->sendHeader("Cache-Control", "no-store");
+  server->send(200, "text/plain; charset=utf-8", Storage.readFile(notesPath.c_str()));
+}
+
+void CrossPointWebServer::handleNotesSave() {
+  if (notesPath.empty()) {
+    server->send(503, "text/plain", "No note is open on the reader.");
+    return;
+  }
+  const String raw = server->arg("plain");
+  // A note is one screen of text somebody typed. The cap is here rather than in
+  // the app because this is the only door a client can push bytes through, and
+  // a page left open on a laptop can paste a book.
+  if (raw.length() > kNotesMaxBytes) {
+    server->send(413, "text/plain", "That is too long for a note.");
+    return;
+  }
+
+  // EVERY LINE BECOMES AN ITEM. Without this, a person typing "Milk" on their
+  // phone got a line the reader could not tick, could not delete and drew at
+  // half the size of a real one -- and the only way to avoid it was to type
+  // "- [ ] " by hand, nine keyboard taps before the first letter on an iOS
+  // keyboard, thirty for a shopping list. The page now teaches no syntax
+  // because there is none to get wrong.
+  std::string body(raw.c_str(), raw.length());
+  // Only a LIST gets markers written for it. A note is words somebody kept, and
+  // turning every line of it into a tick box would be the old two-kinds mistake
+  // wearing the opposite face. The kind is the reader's, not read off the file:
+  // an empty note is an empty file, which reads as a list.
+  if (notesIsList) notes::coerceToList(body);
+
+  // Beside itself, then renamed. Opening the real path truncates it first, so a
+  // connection dropped mid-write would leave a note that parses as empty --
+  // which reads exactly like a note somebody deleted.
+  const std::string part = notesPath + ".part";
+  {
+    HalFile file;
+    if (!Storage.openFileForWrite("NOTES", part.c_str(), file)) {
+      server->send(500, "text/plain", "The card would not take it.");
+      return;
+    }
+    if (!body.empty() && file.write(body.data(), body.size()) != static_cast<int>(body.size())) {
+      Storage.remove(part.c_str());
+      server->send(500, "text/plain", "The card would not take it.");
+      return;
+    }
+  }
+  Storage.remove(notesPath.c_str());
+  if (!Storage.rename(part.c_str(), notesPath.c_str())) {
+    Storage.remove(part.c_str());
+    server->send(500, "text/plain", "The card would not take it.");
+    return;
+  }
+  notesChanged = true;
+  server->send(200, "text/plain", "saved");
+}
+
+void CrossPointWebServer::handleWallpaperPage() const {
+  // sendStaticContent since upstream #2560: the same generated page, now
+  // with its ETag so a browser's conditional GET gets a 304.
+  sendStaticContent(server.get(), WallpaperPageHtml, sizeof(WallpaperPageHtml), WallpaperPageHtmlETag, "text/html");
+}
+
+void CrossPointWebServer::handleWallpaperScript() const {
+  server->sendHeader("Content-Encoding", "gzip");
+  server->send_P(200, "application/javascript", wallconvertJs, sizeof(wallconvertJs));
+}
+
+namespace {
+// The device names the file, never the client. That is not tidiness: it deletes
+// the traversal question and the collision question outright rather than
+// answering them. handleUpload thirty lines away takes upload.filename into a
+// path with no check at all (card #353), and the font handler beside it does
+// check -- so this fork has already proved it can go either way on the same
+// afternoon. There is nothing to validate if nothing is accepted.
+//
+// The original name is no loss: the picker captions a user's wallpaper with its
+// file stem, and a phone hands over "IMG_0001".
+std::string nextWallpaperPath() {
+  for (int i = 1; i <= wallpapers::kMaxUploadSlot; ++i) {
+    // The SHAPE comes from wallpapers::uploadFileName, which is also what the
+    // picker's harness picks a plausible arrival by and what
+    // host-tests/wallpapers builds its corpus from. Spelled here as well, it
+    // would go stale the first time one of the three moved.
+    const std::string path = std::string(wallpapers::kLibraryDir) + "/" + wallpapers::uploadFileName(i);
+    if (!Storage.exists(path.c_str())) return path;
+  }
+  return std::string();
+}
+}  // namespace
+
+void CrossPointWebServer::handleWallpaperUploadData() {
+#ifdef SIMULATOR
+  // The simulator's WebServer shim has no raw() body API. A PLATFORM gate, not
+  // a feature gate, exactly as /api/dev/upload carries.
+  return;
+#else
+  HTTPRaw& raw = server->raw();
+
+  if (raw.status == RAW_START) {
+    // Everything is decided HERE, because by RAW_END the whole body is already
+    // on the card -- but nothing is ANSWERED here: sending a response while the
+    // body is still being parsed corrupts the server.
+    wallUpload.accepted = false;
+    wallUpload.ok = false;
+    wallUpload.written = 0;
+    wallUpload.refusal = nullptr;
+
+    if (!isWallpapers()) {
+      wallUpload.refusal = "not this surface";
+      return;
+    }
+
+    // The free-space precondition the WebDAV path never had. Three outcomes,
+    // and Unknown REFUSES: freeBytes() returns false when the cluster walk
+    // failed, which is an abnormal card and never "the card is empty".
+    // Refusing costs a retry; proceeding costs the one user whose card was
+    // already in trouble -- and the floor exists to protect Study's review log,
+    // not this app.
+    uint64_t freeNow = 0;
+    const bool queryOk = Storage.freeBytes(freeNow);
+    if (wallpapers::roomFor(queryOk, freeNow, wallpapers::kCardFloorBytes) != wallpapers::Room::Ok) {
+      wallUpload.refusal = "The reader is low on space. Nothing was written.";
+      return;
+    }
+
+    if (!Storage.exists(wallpapers::kLibraryDir) && !Storage.mkdir(wallpapers::kLibraryDir)) {
+      wallUpload.refusal = "The reader could not open its wallpapers folder.";
+      return;
+    }
+
+    wallUpload.final = nextWallpaperPath();
+    if (wallUpload.final.empty()) {
+      wallUpload.refusal = "The reader has too many wallpapers already.";
+      return;
+    }
+    wallUpload.target = wallUpload.final + ".part";
+    Storage.remove(wallUpload.target.c_str());
+    if (!Storage.openFileForWrite("WALL", wallUpload.target, wallUpload.file)) {
+      wallUpload.refusal = "The reader could not write to its card.";
+      return;
+    }
+    wallUpload.accepted = true;
+    LOG_INF("WALL", "receiving wallpaper -> %s", wallUpload.target.c_str());
+    return;
+  }
+
+  if (!wallUpload.accepted) return;
+
+  if (raw.status == RAW_WRITE) {
+    // Bounded before a byte is written, not after: kWallpaperFileBytes is the
+    // only size the panel accepts, so a longer body is a wrong file or a
+    // hostile one and there is no reason to spend the card on it.
+    if (wallUpload.written + raw.currentSize > wallpapers::kWallpaperFileBytes) {
+      wallUpload.refusal = "That is not a reader wallpaper.";
+      wallUpload.accepted = false;
+      wallUpload.file.close();
+      Storage.remove(wallUpload.target.c_str());
+      return;
+    }
+    if (wallUpload.file.write(raw.buf, raw.currentSize) == raw.currentSize) {
+      wallUpload.written += raw.currentSize;
+    } else {
+      wallUpload.refusal = "The card stopped accepting the file.";
+      wallUpload.accepted = false;
+      wallUpload.file.close();
+      Storage.remove(wallUpload.target.c_str());
+    }
+    return;
+  }
+
+  if (raw.status == RAW_END) {
+    wallUpload.file.close();
+    // A short body is a dropped connection. The .part is removed rather than
+    // left behind: sweepPartFiles() only matches .part, which is why this path
+    // writes one instead of the .davtmp WebDAV would have left invisible to
+    // both the sweep and the picker.
+    if (wallUpload.written != wallpapers::kWallpaperFileBytes) {
+      Storage.remove(wallUpload.target.c_str());
+      wallUpload.refusal = "The picture did not arrive completely.";
+      return;
+    }
+    Storage.remove(wallUpload.final.c_str());
+    if (!Storage.rename(wallUpload.target.c_str(), wallUpload.final.c_str())) {
+      Storage.remove(wallUpload.target.c_str());
+      wallUpload.refusal = "The card refused to name the file.";
+      return;
+    }
+    wallUpload.ok = true;
+    LOG_INF("WALL", "wallpaper saved: %s", wallUpload.final.c_str());
+  }
+#endif
+}
+
+void CrossPointWebServer::handleWallpaperUpload() {
+  // Read ONCE and clear, the lesson /api/dev/upload paid for: ok is only ever
+  // set by the raw callback, so a PUT that never reaches it -- no body, or a
+  // body the core drops -- would otherwise inherit the PREVIOUS request's
+  // success and be answered 204. That is a success reported for an upload that
+  // did not happen, and the phone would say "it is on your reader".
+  const bool uploaded = wallUpload.ok;
+  const char* refusal = wallUpload.refusal;
+  wallUpload.ok = false;
+  wallUpload.refusal = nullptr;
+
+  if (uploaded) {
+    server->send(204, "text/plain", "");
+    return;
+  }
+  server->send(refusal != nullptr ? 507 : 400, "text/plain",
+               refusal != nullptr ? refusal : "The reader did not receive a picture.");
+}
+
+void CrossPointWebServer::handleDevUploadData() {
+#ifdef SIMULATOR
+  // The simulator's WebServer shim has no raw() body API, and the emulator has
+  // neither a radio to reach nor flash to write. A PLATFORM gate, not a feature
+  // gate: Developer Mode still ships in every device build including releases,
+  // which is the whole point of it not being a build flag.
+  return;
+#else
+  HTTPRaw& raw = server->raw();
+
+  if (raw.status == RAW_START) {
+    // Decide authorisation here, because by RAW_END the whole body would
+    // already be on the card -- but do NOT answer here. Sending a response
+    // while the body is still being parsed corrupts the server.
+    devUpload.authorised = devTokenOk();
+    devUpload.written = 0;
+    devUpload.ok = false;
+    if (!devUpload.authorised) return;
+    // NOT a watchdog guard for the unauthorised case, whatever it looks like:
+    // the body is drained in RAW_WRITE chunks that this return never reaches,
+    // and resetTaskWatchdogIfSubscribed() is a no-op across this whole
+    // firmware anyway -- nothing subscribes loopTask to the TWDT. The real
+    // exposure is in Known limits: an unauthenticated client can hold loop()
+    // by trickling a body, which is a freeze, not a reset.
+    resetTaskWatchdogIfSubscribed();
+    Storage.remove(kDevUploadPath);
+    if (!Storage.openFileForWrite("DEVMODE", kDevUploadPath, devUpload.file)) {
+      LOG_ERR("DEVMODE", "cannot open %s for write", kDevUploadPath);
+      return;
+    }
+    LOG_INF("DEVMODE", "receiving firmware -> %s", kDevUploadPath);
+    return;
+  }
+
+  if (!devUpload.authorised) return;
+
+  if (raw.status == RAW_WRITE) {
+    resetTaskWatchdogIfSubscribed();
+    if (devUpload.file && devUpload.file.write(raw.buf, raw.currentSize) == raw.currentSize) {
+      devUpload.written += raw.currentSize;
+    } else {
+      LOG_ERR("DEVMODE", "write failed at %u bytes", static_cast<unsigned>(devUpload.written));
+      devUpload.file.close();
+    }
+    return;
+  }
+
+  if (raw.status == RAW_END) {
+    if (devUpload.file) {
+      devUpload.file.close();
+      devUpload.ok = devUpload.written > 0;
+      LOG_INF("DEVMODE", "received %u bytes", static_cast<unsigned>(devUpload.written));
+    }
+    return;
+  }
+
+  if (raw.status == RAW_ABORTED) {
+    LOG_ERR("DEVMODE", "upload aborted at %u bytes", static_cast<unsigned>(devUpload.written));
+    devUpload.file.close();
+    devUpload.ok = false;
+  }
+#endif
+}
+
+void CrossPointWebServer::handleDevUpload() {
+  // A request with no multipart body never reaches the data callback at all, so
+  // devUpload.authorised is still false from the previous request. Re-test here
+  // rather than trust it, and let devAuthorised() send the refusal.
+  if (!devAuthorised()) {
+    devUpload.authorised = false;
+    devUpload.ok = false;  // same reason as the consume below
+    return;
+  }
+  // Read ONCE and clear. ok is only ever set by the raw callback, so a PUT that
+  // never reaches it -- no body, or a body the core drops -- would otherwise
+  // inherit the previous request's success and be answered 200 with the
+  // previous path and size. That is a success reported for an upload that did
+  // not happen, and wifi-flash.sh would go on to ask the device to flash it.
+  const bool uploaded = devUpload.ok;
+  devUpload.ok = false;
+  if (!uploaded) {
+    server->send(500, "text/plain", "upload failed\n");
+    return;
+  }
+  JsonDocument doc;
+  doc["path"] = kDevUploadPath;
+  doc["size"] = devUpload.written;
+  String out;
+  serializeJson(doc, out);
+  server->send(200, "application/json", out);
+}
+
+// Flash an image already sitting on the SD card, so `scripts_local/wifi-flash.sh`
+// is two ordinary requests: POST /upload to put firmware.bin on the card (the
+// same route that uploads books, no size cap), then this to install it.
+//
+// Deliberately NOT an upload endpoint of its own. Streaming straight into the
+// OTA partition would save one SD write, but it would also mean a second,
+// separately-written path into esp_ota_write that does not share
+// validateImageFile's magic/segment/checksum/SHA/chip/board checks with the SD
+// and OTA paths. One flasher, three callers.
+//
+// Synchronous on purpose: the response IS the result. The flash blocks the
+// server task for a minute or so, which also blocks the UI, and that is the
+// right trade for a dev-build-only tool -- the alternative is a 202 and a
+// caller that has to guess. Point curl at --max-time 300.
+void CrossPointWebServer::handleDevFlash() {
+  if (!devAuthorised()) return;
+  // Defaults to whatever /api/dev/upload just wrote, so the ordinary flow is
+  // upload-then-flash with no path bookkeeping in the caller.
+  const String path = server->hasArg("path") ? server->arg("path") : String(kDevUploadPath);
+
+  const esp_partition_t* dest = updateSlot();
+  if (!dest) {
+    LOG_ERR("DEVFLASH", "no OTA partition");
+    server->send(500, "text/plain", "no OTA partition\n");
+    return;
+  }
+
+  LOG_INF("DEVFLASH", "validating %s against '%s' (%u bytes)", path.c_str(), dest->label,
+          static_cast<unsigned>(dest->size));
+  const auto vr = firmware_flash::validateImageFile(path.c_str(), dest->size);
+  if (vr != firmware_flash::Result::OK) {
+    // The name is the diagnosis: TOO_LARGE means this device's table predates
+    // the repartition, WRONG_BOARD means a sticky image on an x4pro, and
+    // OPEN_FAIL means the upload never landed.
+    LOG_ERR("DEVFLASH", "validate %s: %s", path.c_str(), firmware_flash::resultName(vr));
+    server->send(422, "text/plain", String(firmware_flash::resultName(vr)) + "\n");
+    return;
+  }
+
+  LOG_INF("DEVFLASH", "flashing %s -> %s", path.c_str(), dest->label);
+  const auto fr = firmware_flash::flashFromSdPath(path.c_str(), nullptr, nullptr, true);
+  if (fr != firmware_flash::Result::OK) {
+    LOG_ERR("DEVFLASH", "flash failed: %s", firmware_flash::resultName(fr));
+    server->send(500, "text/plain", String(firmware_flash::resultName(fr)) + "\n");
+    return;
+  }
+
+  // Answer before rebooting, or the caller cannot tell success from a device
+  // that fell off the network. send() hands the body to lwIP but does not wait
+  // for the peer's ACK, so give the socket a moment to drain before the reset.
+  LOG_INF("DEVFLASH", "flashed, restarting");
+  server->send(200, "text/plain", "OK flashed, restarting\n");
+#ifndef SIMULATOR
+  server->client().flush();  // the simulator's NetworkClient shim has no flush()
+#endif
+  delay(250);
+  ESP.restart();
 }

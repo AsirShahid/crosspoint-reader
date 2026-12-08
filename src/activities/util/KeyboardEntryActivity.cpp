@@ -224,6 +224,7 @@ void KeyboardEntryActivity::onEnter() {
   touchRouter.holdMs = TOUCH_LONG_PRESS_MS;
   touchRouter.overrideHoldMs = TOUCH_DEL_LONG_PRESS_MS;
   interactionsReady = false;
+  revealGate.arm();
   requestUpdate();
 }
 
@@ -521,7 +522,8 @@ bool KeyboardEntryActivity::cursorPositionFromPoint(const int x, const int y, si
                           metrics.verticalSpacing * 4 + metrics.keyboardVerticalOffset;
 
   int availableWidth = content.width;
-  if (gpio.deviceIsX3()) {
+  // Clear the side-button hint gutters, which only render on edge-button boards without touch.
+  if (gpio.hasEdgeSideButtons() && !gpio.hasTouch()) {
     availableWidth -= 2 * metrics.sideButtonHintsWidth;
   }
   const int effectiveMargin = (content.width - availableWidth * metrics.keyboardTextFieldWidthPercent / 100) / 2;
@@ -606,8 +608,16 @@ void KeyboardEntryActivity::loop() {
   int tx = 0;
   int ty = 0;
 
+  // The keyboard is published before the panel shows it; until the first paint
+  // lands, a tap belongs to whatever screen is still on the glass. Ignore
+  // touch, not input: the branches below this one are the physical buttons and
+  // they stay live throughout. Nothing is suppressed at the InputManager level
+  // either -- suppressTouchContact() would also kill isTouchTapCandidate,
+  // isTouchHeldAt and wasSwipe, cancelling holds while the finger is down.
+  const bool revealed = revealGate.revealed();
+
   size_t touchedCursorPos = 0;
-  if (mappedInput.wasScreenTapped(tx, ty) && cursorPositionFromPoint(tx, ty, touchedCursorPos)) {
+  if (revealed && mappedInput.wasScreenTapped(tx, ty) && cursorPositionFromPoint(tx, ty, touchedCursorPos)) {
     haptic_feedback::touchAction();
     cursorPos = std::min(touchedCursorPos, text.length());
     // The masked text field maps taps per byte; snap back to a boundary so
@@ -623,7 +633,7 @@ void KeyboardEntryActivity::loop() {
     return;
   }
 
-  if (!cursorMode && interactionsReady) {
+  if (!cursorMode && interactionsReady && revealed) {
     const bool pressedDown = mappedInput.wasScreenTouchDown(tx, ty);
     int tapX = 0;
     int tapY = 0;
@@ -821,7 +831,8 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   // keyboard use (matches cursorPositionFromPoint); content.x offsets them past
   // the bezel on inset panels (EEGO A4).
   int availableWidth = content.width;
-  if (gpio.deviceIsX3()) {
+  // Clear the side-button hint gutters, which only render on edge-button boards without touch.
+  if (gpio.hasEdgeSideButtons() && !gpio.hasTouch()) {
     availableWidth -= 2 * metrics.sideButtonHintsWidth;
   }
   const int effectiveMargin = (content.width - availableWidth * metrics.keyboardTextFieldWidthPercent / 100) / 2;
@@ -1075,6 +1086,10 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   fui::keyboard(frame, keysRect, props);
   interactions.publish();
   interactionsReady = true;
+  // Measures from THIS build rather than the first, so a render that rebuilds
+  // before its single paint does not open the gate early. No-op once the first
+  // paint has landed.
+  revealGate.markBuilt();
 
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

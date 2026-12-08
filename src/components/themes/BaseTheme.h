@@ -131,6 +131,9 @@ struct ThemeMetrics {
   int capsuleRadius;
 };
 
+// fork-local seam: Games and Apps are appended last, so every value above keeps
+// its number and this merges as an addition rather than a renumbering. Their
+// bitmaps are in src/apps_local/ui/ToyboxIcons.h; see LOCAL_SCOPE.md.
 enum UIIcon {
   None = 0,
   Folder,
@@ -147,7 +150,11 @@ enum UIIcon {
   Hotspot,
   Bookmark,
   Usb,
-  Blocks
+  Blocks,
+  // FORK: appended after every upstream value, so adding one upstream never
+  // renumbers theirs. See LOCAL_SCOPE.md.
+  Games,
+  Apps
 };
 
 // Default theme implementation (Classic Theme)
@@ -167,7 +174,9 @@ constexpr ThemeMetrics values = {.batteryWidth = 15,
                                  .listWithSubtitleRowHeight = 50,
                                  .listRowGap = 0,
                                  .listRowRadius = 0,
-                                 .listInset = 0,
+                                 // fork-local: 12, not 0. Full-bleed, the inverted bar ran to
+                                 // 3px of the left edge and 9px of the right (the scroll track).
+                                 .listInset = 12,
                                  .listSidePadding = 20,
                                  .listSelectionStyle = 0,  // invert fill
                                  .listScrollWidth = 4,
@@ -288,7 +297,8 @@ class BaseTheme {
                                    bool& bufferRestored, std::function<bool()> storeCoverBuffer, int progress) const;
   virtual void drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
                               const std::function<std::string(int index)>& buttonLabel,
-                              const std::function<UIIcon(int index)>& rowIcon) const;
+                              const std::function<UIIcon(int index)>& rowIcon, int rowSpacing = -1,
+                              int rowHeight = -1) const;
   static void drawSelectionHandle(const GfxRenderer& renderer, Rect rect, bool left);
   static void drawSelectionActions(const GfxRenderer& renderer, Rect rect, int count = 3, int firstAction = 0);
   virtual Rect drawPopup(const GfxRenderer& renderer, const char* message) const;

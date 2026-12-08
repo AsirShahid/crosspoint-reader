@@ -1,19 +1,23 @@
 #include "CalibreConnectActivity.h"
 
 #include <ESPmDNS.h>
+#include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <WiFi.h>
 
+#include "DevMode.h"
 #include "MappedInputManager.h"
 #include "SilentRestart.h"
 #include "WifiSelectionActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/DeviceHostname.h"
 #include "util/TaskWatchdog.h"
 
 namespace {
-constexpr const char* HOSTNAME = "crosspoint";
+// Per-device, see util/DeviceHostname.h. This advertises THIS reader; the
+// Calibre server it goes looking for is a different name entirely.
 }  // namespace
 
 void CalibreConnectActivity::onEnter() {
@@ -52,10 +56,15 @@ void CalibreConnectActivity::onEnter() {
 void CalibreConnectActivity::onExit() {
   Activity::onExit();
 
+  // Closes the listening socket and any queued client connections; they must go
+  // before the radio teardown below frees the netif they hang off.
   webServer.reset();
   MDNS.end();
 
-  if (WiFi.getMode() != WIFI_MODE_NULL) {
+  // Not ours to drop if Developer Mode raised it. Every other wifi user here
+  // either tracks its own ownership flag or asks this; a bare getMode() check
+  // means "somebody has the radio", not "I do".
+  if (WiFi.getMode() != WIFI_MODE_NULL && !devmode::holdsRadio()) {
     WiFi.disconnect(false);
     delay(30);
     silentRestart();
@@ -76,13 +85,23 @@ void CalibreConnectActivity::startWebServer() {
   requestUpdate();
 
   MDNS.end();
-  if (MDNS.begin(HOSTNAME)) {
+  if (MDNS.begin(devicehost::mdnsName())) {
     // mDNS is optional for the Calibre plugin but still helpful for users.
-    LOG_DBG("CAL", "mDNS started: http://%s.local/", HOSTNAME);
+    LOG_DBG("CAL", "mDNS started: http://%s.local/", devicehost::mdnsName());
   }
 
-  webServer.reset(new CrossPointWebServer());
-  webServer->begin(renderer);
+  // Heap-critical allocation: SD-font caches retained for the CJK UI fallback
+  // are rebuildable — release them (again: the WiFi selection screen may have
+  // repopulated them rendering a CJK SSID) so the server object doesn't abort
+  // on OOM. See CrossPointWebServerActivity::startWebServer().
+  if (auto* fcm = renderer.getFontCacheManager()) {
+    LOG_DBG("CAL", "Free heap before SD font cache release: %d bytes", ESP.getFreeHeap());
+    fcm->releaseSdFontCaches();
+    LOG_DBG("CAL", "Free heap before server alloc: %d bytes", ESP.getFreeHeap());
+  }
+
+  webServer.reset(new CrossPointWebServer(CrossPointWebServer::Surface::Full));
+  webServer->begin();
 
   if (webServer->isRunning()) {
     state = CalibreConnectState::SERVER_RUNNING;

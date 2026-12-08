@@ -21,6 +21,7 @@
 #include "ClearCacheActivity.h"
 #include "ClockSettingsActivity.h"
 #include "CrossPointSettings.h"
+#include "DeveloperModeActivity.h"
 #include "FontDownloadActivity.h"
 #include "HomeButtonSettingsActivity.h"
 #include "KOReaderSettingsActivity.h"
@@ -105,6 +106,15 @@ bool belongsToControlsGroup(const SettingInfo& setting, ControlsGroup group) {
 
 // Device-only action rows added per section, beyond the shared list.
 constexpr size_t EXTRA_ROWS_PER_SECTION = 6;
+
+// CrossPlay's own General rows. Both are DEVICE-wide: what the device reports,
+// and whether it accepts firmware over Wi-Fi. An app's own option never
+// belongs here -- triviaShowUsCentric is category-less, so it never reaches a
+// section at all. They sort below every CrossPoint row, action rows included;
+// see rebuildSettings() and LOCAL_SCOPE.md.
+bool isForkGeneralRow(const SettingInfo& setting) {
+  return setting.valuePtr == &CrossPointSettings::deviceReport || setting.valuePtr == &CrossPointSettings::devMode;
+}
 }  // namespace
 
 void SettingsActivity::rebuildSettings() {
@@ -164,6 +174,9 @@ void SettingsActivity::rebuildSettings() {
 
   for (auto& setting : all) {
     if (!include(setting)) continue;
+    // Held back rather than pushed here: the action rows below are appended
+    // after this loop and would otherwise sit underneath them.
+    if (isForkGeneralRow(setting)) continue;
     if (section == SettingsSection::Controls && setting.valuePtr == &CrossPointSettings::longPressButtonBehavior) {
       setting.nameId = StrId::STR_PAGE_TURN_LONG_PRESS;
     }
@@ -208,6 +221,13 @@ void SettingsActivity::rebuildSettings() {
     addAction(SettingsSection::General, StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate);
   }
   addAction(SettingsSection::General, StrId::STR_ABOUT, SettingAction::About);
+  // The fork's own rows go last, under every upstream row, so a reader looking
+  // for a CrossPoint setting never scrolls past one of ours to reach it.
+  // host-tests/settingsorder/ holds the line. See LOCAL_SCOPE.md.
+  for (auto& setting : all) {
+    if (!include(setting) || !isForkGeneralRow(setting)) continue;
+    settings.push_back(std::move(setting));
+  }
   rebuildRowItems();
 }
 
@@ -297,6 +317,15 @@ void SettingsActivity::toggleSelectedSetting() {
 
   if (setting.nameId == StrId::STR_TIME_TO_SLEEP) {
     openSleepTimeoutPicker();
+    return;
+  }
+
+  // Developer Mode is a TOGGLE so it persists and shows On/Off like any other,
+  // but selecting it opens a screen rather than flipping in place. It has to:
+  // turning it on produces a pairing code, and a code nobody can read is the
+  // same as no code at all. The screen owns the flip.
+  if (setting.nameId == StrId::STR_DEV_MODE) {
+    startActivityForResult(std::make_unique<DeveloperModeActivity>(renderer, mappedInput), nullptr);
     return;
   }
 

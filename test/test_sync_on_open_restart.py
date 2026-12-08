@@ -27,7 +27,7 @@ assert "activityManager.goToReader(APP_STATE.openEpubPath);" in boot_branch
 # The parts of the device this test models by hand. If they change, the model below is out of date.
 assert re.search(r"void KOReaderSyncActivity::returnToReader\(\) \{\s*syncEngine::noteSyncedBook\(epubPath\);\s*"
                  r"activityManager\.goToReader\(epubPath\);\s*\}", sync_activity), "returnToReader() changed"
-assert re.search(r"if \(wifiActivated\) \{\s*WiFi\.disconnect\(false\);\s*delay\(30\);\s*silentRestartToReader\(\);\s*\}",
+assert re.search(r"if \(wifiActivated(?: && !devmode::holdsRadio\(\))?\) \{\s*WiFi\.disconnect\(false\);\s*delay\(30\);\s*silentRestartToReader\(\);\s*\}",
                  sync_activity), "the WiFi sync no longer restarts into the reader on exit"
 assert "if (syncEngine::claimSyncOnOpen(epub->getPath()) && launchKOReaderSync(true)) return;" in reader
 

@@ -1,4 +1,5 @@
 #include <BatteryMonitor.h>
+#include <DevInputInjector.h>
 #include <HalGPIO.h>
 #include <Logging.h>
 #include <PowerManager.h>
@@ -9,6 +10,17 @@
 
 #if FREEINK_DEVICE_LILYGO
 #include <BoardT5S3.h>
+#endif
+
+// Dev-build synthetic input (see lib/DevInput/DevInputInjector.h): every input
+// read consults the injector's frame first, so a host-scheduled tap or button
+// is indistinguishable from a real one downstream. Compiled out of release
+// envs, where DEV_INPUT(expr) leaves only the hardware read.
+#if CROSSPOINT_DEV_SERIAL_BRIDGE
+#define DEV_INPUT(expr) \
+  if (expr) return true;
+#else
+#define DEV_INPUT(expr)
 #endif
 
 // Global HalGPIO instance
@@ -112,6 +124,20 @@ void HalGPIO::begin() {
     pinMode(BoardConfig::ACTIVE.usbDetect, INPUT_PULLUP);
   }
   inputMgr.begin();
+
+  // InputManager::begin() returns void, and the touch probe inside it can fail
+  // silently: if the GT911 answers on neither candidate I2C address the SDK
+  // sets touchDataEnabled = false and says so only under TOUCH_PROBE_DEBUG,
+  // which no build defines. On the X4 Pro that is the whole input surface --
+  // four of its six logical buttons are unassigned pins -- so the device boots,
+  // draws every screen correctly, and ignores every finger, which is
+  // indistinguishable from nobody touching it.
+  //
+  // The board profile says whether this unit HAS a touch controller; the probe
+  // says whether it answered. Disagreement is hardware that did not come up.
+  if (BoardConfig::hasTouch() && !inputMgr.hasTouch()) {
+    LOG_ERR("GPIO", "touch controller did not answer; taps will do nothing on this boot");
+  }
 #if FREEINK_DEVICE_LILYGO
   // T5S3 IO48 key sits behind the PCA9535 expander. Mirrors BoardT5S3::begin(), which also
   // re-inits I2C/SPI and is unsafe to call here. inputMgr.begin() has started Wire.
@@ -133,6 +159,9 @@ void HalGPIO::update() {
     tapPhase = 2;
   }
 #endif
+#if CROSSPOINT_DEV_SERIAL_BRIDGE
+  devinput::update();
+#endif
   const uint8_t pageButtons = inputMgr.capacitivePageButtonMask();
   capacitivePagePressed = (pageButtons & ~previousCapacitivePageButtons) != 0;
   previousCapacitivePageButtons = pageButtons;
@@ -143,19 +172,34 @@ void HalGPIO::update() {
 
 bool HalGPIO::wasUsbStateChanged() const { return usbStateChanged; }
 
-bool HalGPIO::isPressed(uint8_t buttonIndex) const { return inputMgr.isPressed(buttonIndex); }
+bool HalGPIO::isPressed(uint8_t buttonIndex) const {
+  DEV_INPUT(devinput::isPressed(buttonIndex))
+  return inputMgr.isPressed(buttonIndex);
+}
 
 void HalGPIO::prepareForDeepSleep() {
   if (!inputMgr.prepareForDeepSleep()) LOG_ERR("GPIO", "Failed to put touch controller to sleep");
 }
 
-bool HalGPIO::wasPressed(uint8_t buttonIndex) const { return inputMgr.wasPressed(buttonIndex); }
+bool HalGPIO::wasPressed(uint8_t buttonIndex) const {
+  DEV_INPUT(devinput::wasPressed(buttonIndex))
+  return inputMgr.wasPressed(buttonIndex);
+}
 
-bool HalGPIO::wasAnyPressed() const { return inputMgr.wasAnyPressed(); }
+bool HalGPIO::wasAnyPressed() const {
+  DEV_INPUT(devinput::wasAnyPressed())
+  return inputMgr.wasAnyPressed();
+}
 
-bool HalGPIO::wasReleased(uint8_t buttonIndex) const { return inputMgr.wasReleased(buttonIndex); }
+bool HalGPIO::wasReleased(uint8_t buttonIndex) const {
+  DEV_INPUT(devinput::wasReleased(buttonIndex))
+  return inputMgr.wasReleased(buttonIndex);
+}
 
-bool HalGPIO::wasAnyReleased() const { return inputMgr.wasAnyReleased(); }
+bool HalGPIO::wasAnyReleased() const {
+  DEV_INPUT(devinput::wasAnyReleased())
+  return inputMgr.wasAnyReleased();
+}
 
 bool HalGPIO::rawInputActive() {
   if (inputMgr.isPowerButtonPhysicallyPressed()) return true;
@@ -174,9 +218,19 @@ bool HalGPIO::rawInputActive() {
   return inputMgr.isAdcLadderPhysicallyPressed();
 }
 
-unsigned long HalGPIO::getHeldTime() const { return inputMgr.getHeldTime(); }
+unsigned long HalGPIO::getHeldTime() const {
+#if CROSSPOINT_DEV_SERIAL_BRIDGE
+  if (const unsigned long t = devinput::heldTime()) return t;
+#endif
+  return inputMgr.getHeldTime();
+}
 
-unsigned long HalGPIO::getPowerButtonHeldTime() const { return inputMgr.getPowerButtonHeldTime(); }
+unsigned long HalGPIO::getPowerButtonHeldTime() const {
+#if CROSSPOINT_DEV_SERIAL_BRIDGE
+  if (devinput::isPressed(BTN_POWER)) return devinput::powerHeldTime();
+#endif
+  return inputMgr.getPowerButtonHeldTime();
+}
 
 bool HalGPIO::hasTouch() const { return inputMgr.hasTouch(); }
 
@@ -200,6 +254,7 @@ bool HalGPIO::wasTouchTap(float& nx, float& ny) const {
     return true;
   }
 #endif
+  DEV_INPUT(devinput::wasTouchTap(nx, ny))
   return inputMgr.wasTouchTap(nx, ny);
 }
 
@@ -211,6 +266,7 @@ bool HalGPIO::wasTouchDown(float& nx, float& ny) const {
     return true;
   }
 #endif
+  DEV_INPUT(devinput::wasTouchDown(nx, ny))
   return inputMgr.wasTouchPressedAt(nx, ny);
 }
 
@@ -218,6 +274,7 @@ bool HalGPIO::wasTouchReleased() const {
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
   if (tapPhase != 0) return tapPhase == 2;
 #endif
+  DEV_INPUT(devinput::wasTouchReleased())
   return inputMgr.wasTouchReleased();
 }
 
@@ -230,6 +287,7 @@ bool HalGPIO::isTouchTapCandidate(float& nx, float& ny, unsigned long& heldMs) c
     return true;
   }
 #endif
+  DEV_INPUT(devinput::isTouchTapCandidate(nx, ny, heldMs))
   return inputMgr.isTouchTapCandidate(nx, ny, heldMs);
 }
 
@@ -241,21 +299,34 @@ bool HalGPIO::isTouchHeldAt(float& nx, float& ny) const {
     return true;
   }
 #endif
+  DEV_INPUT(devinput::isTouchHeldAt(nx, ny))
   return inputMgr.isTouchHeldAt(nx, ny);
 }
 
-bool HalGPIO::wasTouchLongPress(float& nx, float& ny) const { return inputMgr.wasTouchLongPress(nx, ny); }
+bool HalGPIO::wasTouchLongPress(float& nx, float& ny) const {
+  DEV_INPUT(devinput::wasTouchLongPress(nx, ny))
+  return inputMgr.wasTouchLongPress(nx, ny);
+}
 
-void HalGPIO::suppressTouchContact() { inputMgr.suppressTouchContact(); }
+void HalGPIO::suppressTouchContact() {
+#if CROSSPOINT_DEV_SERIAL_BRIDGE
+  devinput::suppressContact();
+#endif
+  inputMgr.suppressTouchContact();
+}
 
 unsigned long HalGPIO::lastTouchHeldMs() const {
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
   if (tapPhase == 2) return tapHoldMs;
 #endif
+#if CROSSPOINT_DEV_SERIAL_BRIDGE
+  if (const unsigned long t = devinput::lastTouchHeldMs()) return t;
+#endif
   return inputMgr.lastTouchHeldMs();
 }
 
 bool HalGPIO::wasSwipe(float& nxStart, float& nyStart, float& nxEnd, float& nyEnd) const {
+  DEV_INPUT(devinput::wasSwipe(nxStart, nyStart, nxEnd, nyEnd))
   return inputMgr.wasSwipe(nxStart, nyStart, nxEnd, nyEnd);
 }
 
@@ -263,6 +334,7 @@ bool HalGPIO::wasTouchActivity() const {
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
   if (tapPhase != 0) return true;
 #endif
+  DEV_INPUT(devinput::wasTouchActivity())
   return inputMgr.wasTouchActivity();
 }
 
@@ -344,6 +416,11 @@ HalGPIO::WakeupReason HalGPIO::getWakeupReason() const {
   if (resetReason == ESP_RST_DEEPSLEEP &&
       (wakeupCause == ESP_SLEEP_WAKEUP_GPIO || wakeupCause == ESP_SLEEP_WAKEUP_EXT1)) {
     return WakeupReason::PowerButton;
+  }
+  // A timer wake is a deep-sleep wake like any other; without this it falls
+  // through to Other and takes the full boot, splash and panel clear.
+  if (resetReason == ESP_RST_DEEPSLEEP && wakeupCause == ESP_SLEEP_WAKEUP_TIMER) {
+    return WakeupReason::Timer;
   }
   if (wakeupCause == ESP_SLEEP_WAKEUP_UNDEFINED && resetReason == ESP_RST_POWERON && !usbConnected &&
       coldBootImpliesPowerButton()) {

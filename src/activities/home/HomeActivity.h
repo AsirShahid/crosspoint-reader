@@ -5,6 +5,10 @@
 #include "./FileBrowserActivity.h"
 #include "RecentBooksStore.h"
 #include "activities/Activity.h"
+// Not a forward declaration: the std::vector<RecentBook> member below needs
+// the complete type wherever this header's implicit destructor instantiates,
+// and the host simulator build (libc++) instantiates it in every including TU.
+#include "RecentBooksStore.h"
 #include "components/CoverGridHomeUi.h"
 #include "util/ButtonNavigator.h"
 
@@ -18,6 +22,15 @@ class HomeActivity final : public Activity {
   bool recentsLoaded = false;
   bool firstRenderDone = false;
   bool hasOpdsServers = false;
+  // fork-local seam: drawn row spacing, so the touch grid hit-tests the same
+  // pitch it drew.
+  int menuSpacingRendered = 0;
+  // fork-local seam: drawn row height (0 until the first render, then the
+  // theme's own or the tighter one render() fitted), for the same reason.
+  int menuRowHeightRendered = 0;
+  // Pixels between the menu rect's top and its first row: Classic's
+  // drawButtonMenu starts one verticalSpacing down, the others at the top.
+  int menuLeadInRendered = 0;
   bool hasPlugins = false;
   // The home "library" slot (index 2) shows Plugins while the plugin system is
   // enabled, otherwise OPDS when a server is configured. NONE hides the slot.
@@ -41,6 +54,12 @@ class HomeActivity final : public Activity {
   int coverRectY = 0;
   int coverRectW = 0;
   int coverRectH = 0;
+  // Menu top as actually drawn. render() may shrink the cover tile to fit the
+  // menu, which moves the menu up; the touch grid must follow the drawn rows,
+  // not the metrics table. 0 until the first render (touch falls back to the
+  // static formula, which is also what render uses when nothing shrank).
+  int menuTopRendered = 0;
+  // Row gap actually drawn; the touch grid must use the same one.
   std::vector<RecentBook> recentBooks;
   const HomeMenuItem initialMenuItem;
   const bool cleanInitialRefresh;
@@ -81,9 +100,10 @@ class HomeActivity final : public Activity {
   void onPluginsOpen();
 
   int getMenuItemCount() const;
-  bool storeCoverBuffer();    // Store frame buffer for cover image
-  bool restoreCoverBuffer();  // Restore frame buffer from stored cover
-  void freeCoverBuffer();     // Free the stored cover buffer
+  int upstreamMenuRows() const;  // fork-local seam
+  bool storeCoverBuffer();       // Store frame buffer for cover image
+  bool restoreCoverBuffer();     // Restore frame buffer from stored cover
+  void freeCoverBuffer();        // Free the stored cover buffer
   void loadRecentBooks(int maxBooks);
   void loadRecentCovers(int coverHeight);
   void fillCoverGridFromLibrary();

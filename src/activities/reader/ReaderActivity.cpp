@@ -21,6 +21,7 @@
 #include "XtcReaderActivity.h"
 #include "activities/RenderLock.h"
 #include "sync/ReadingSessionLog.h"
+#include "apps_local/readingstats/ReadingStatsLog.h"  // fork-local seam
 #include "util/PluginEvents.h"
 
 ReaderActivity::ReaderActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -138,6 +139,8 @@ void ReaderActivity::onExit() {
 void ReaderActivity::prepareForSleep() { flushReaderSession(); }
 
 void ReaderActivity::flushReaderSession() {
+  // fork-local seam: Reading Stats keeps every session, subscriber or not (src/apps_local/readingstats/).
+  readingstats::recordSession(bookPath, getBookTitle(), readerSession, getScreenshotInfo().endProgressPercent);
   if (!readerSession.isEmitWorthy()) {
     readerSession.reset();
     return;

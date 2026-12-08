@@ -21,6 +21,7 @@
 #include "../Memory/Memory.h"
 #include "FontCacheManager.h"
 #include "GlyphBitmap.h"
+#include "PaintClock.h"
 
 namespace {
 // Synthesized small caps: lowercase letters draw as capitals at roughly x-height.
@@ -1007,8 +1008,28 @@ void GfxRenderer::drawLine(int x1, int y1, int x2, int y2, const bool state) con
 }
 
 void GfxRenderer::drawLine(int x1, int y1, int x2, int y2, const int lineWidth, const bool state) const {
+  if (lineWidth <= 1) {
+    drawLine(x1, y1, x2, y2, state);
+    return;
+  }
+  // Thicken across the line, not always downwards. Offsetting every copy in y
+  // is right for a horizontal line and does nothing at all for a vertical one:
+  // all `lineWidth` copies land on the same column and the result is one pixel
+  // wide, just longer. On a board of paths that showed up as horizontals five
+  // pixels thick beside verticals of one.
+  //
+  // The offset also starts at -(lineWidth / 2) rather than 0, so a line is
+  // centred on the points it was asked to join instead of hanging below them.
+  const int dx = x2 > x1 ? x2 - x1 : x1 - x2;
+  const int dy = y2 > y1 ? y2 - y1 : y1 - y2;
+  const int first = -(lineWidth / 2);
   for (int i = 0; i < lineWidth; i++) {
-    drawLine(x1, y1 + i, x2, y2 + i, state);
+    const int offset = first + i;
+    if (dx >= dy) {
+      drawLine(x1, y1 + offset, x2, y2 + offset, state);  // shallow: spread vertically
+    } else {
+      drawLine(x1 + offset, y1, x2 + offset, y2, state);  // steep: spread horizontally
+    }
   }
 }
 
@@ -1908,6 +1929,30 @@ void GfxRenderer::invertScreen() const {
   }
 }
 
+// True between a deferred displayBufferAsync() and the waitRefreshComplete()
+// that lands it. Only the deferred path leaves a paint outstanding, and only
+// that path may count its paint late; every blocking path counts its own.
+// A file static rather than a member because both paint entry points are
+// const, and because this firmware has exactly one GfxRenderer.
+namespace {
+bool deferredPaintPending = false;
+
+// Bills wall time spent inside HalDisplay to the panel rather than to us.
+//
+// Every entry point that reaches the panel wraps its display.* call in one of
+// these, so ActivityManager can print a repaint as "panel Xms, compute Yms".
+// Wrapping the call and not the whole method is deliberate: the coordinate
+// arithmetic in preconditionGrayscale() and writeGrayscalePlaneStrip() is our
+// cost, not the hardware's, and billing it to the panel would point the next
+// person at the driver.
+struct PanelSpan {
+  PanelSpan() { paintclock::panelBusy().begin(millis()); }
+  ~PanelSpan() { paintclock::panelBusy().end(millis()); }
+  PanelSpan(const PanelSpan&) = delete;
+  PanelSpan& operator=(const PanelSpan&) = delete;
+};
+}  // namespace
+
 HalDisplay::RefreshMode GfxRenderer::applyPromotedRefresh(const HalDisplay::RefreshMode refreshMode) const {
   if (!promotedRefreshPending_) return refreshMode;
   promotedRefreshPending_ = false;
@@ -1918,7 +1963,14 @@ void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode) const {
   auto elapsed = millis() - start_ms;
   LOG_DBG("GFX", "Time = %lu ms from clearScreen to displayBuffer", elapsed);
   refreshMode = applyPromotedRefresh(refreshMode);
-  display.displayBuffer(refreshMode, fadingFix);
+  {
+    PanelSpan span;
+    display.displayBuffer(refreshMode, fadingFix);
+  }
+  // The panel now shows this framebuffer. Counted HERE, after the waveform,
+  // because that is the moment the user can see what they are touching --
+  // see PaintClock.h and toybox::Interactions::route().
+  paintclock::notePainted();
 }
 
 void GfxRenderer::displayBufferAsync(HalDisplay::RefreshMode refreshMode) const {
@@ -1926,13 +1978,34 @@ void GfxRenderer::displayBufferAsync(HalDisplay::RefreshMode refreshMode) const 
   // The async path has no turn-off-screen hook, which the sunlight fading fix
   // relies on; keep those users on the blocking path.
   if (fadingFix) {
-    display.displayBuffer(refreshMode, fadingFix);
+    {
+      PanelSpan span;
+      display.displayBuffer(refreshMode, fadingFix);
+    }
+    paintclock::notePainted();
     return;
   }
-  display.displayBufferAsync(refreshMode);
+  {
+    PanelSpan span;
+    display.displayBufferAsync(refreshMode);
+  }
+  // Deliberately NOT counted yet: the waveform is still running and the panel
+  // still shows the previous image. waitRefreshComplete() is when it lands.
+  deferredPaintPending = true;
 }
 
-void GfxRenderer::waitRefreshComplete() const { display.waitRefreshComplete(); }
+void GfxRenderer::waitRefreshComplete() const {
+  {
+    PanelSpan span;
+    display.waitRefreshComplete();
+  }
+  // Only when one was actually outstanding. Counting an idle wait would open
+  // the touch gate for a paint that never happened.
+  if (deferredPaintPending) {
+    deferredPaintPending = false;
+    paintclock::notePainted();
+  }
+}
 
 bool GfxRenderer::supportsAsyncRefresh() const { return !fadingFix && display.supportsAsyncRefresh(); }
 
@@ -1980,8 +2053,31 @@ std::string GfxRenderer::truncatedText(const int fontId, const char* text, const
   if (!text || maxWidth <= 0) return "";
 
   std::string item = text;
-  // U+2026 HORIZONTAL ELLIPSIS (UTF-8: 0xE2 0x80 0xA6)
+  // U+2026 HORIZONTAL ELLIPSIS (UTF-8: 0xE2 0x80 0xA6), or three periods when
+  // the resolved face cannot draw it.
+  //
+  // A glyph the face lacks draws as NOTHING -- renderCharImpl logs and returns
+  // -- so the truncation marker vanishes and a cut sentence is indistinguishable
+  // from one that fits. Of the six Toybox cuts only toybox_10 covers U+2026, so
+  // every heading above 10px truncated silently: that is one app's pairing
+  // address losing its last character, another's only instruction for its own
+  // save feature ending mid-word, and a headline reading "POINTS IN 0 ROUN".
+  //
+  // Chosen HERE rather than at draw time because the marker's width feeds the
+  // fitting loop below. Falling back while rendering would measure one narrow
+  // glyph and then draw three periods, overflowing the box the truncation
+  // exists to respect.
+  //
+  // Asked of the RESOLVED face, not of `fontId`. resolveTextFontId reroutes CJK
+  // strings to a fallback font, and getTextWidth below resolves the same way --
+  // so querying the slot id would ask one face whether the marker is drawable
+  // while a different face draws it. A slot's name is not its face.
   const char* ellipsis = "\xe2\x80\xa6";
+  const int markerFontId = resolveTextFontId(fontId, item.c_str(), style);
+  const auto fontIt = fontMap.find(markerFontId);
+  if (fontIt == fontMap.end() || !fontIt->second.hasCodepoint(0x2026, style)) {
+    ellipsis = "...";
+  }
   int textWidth = getTextWidth(fontId, item.c_str(), style);
   if (textWidth <= maxWidth) {
     // Text fits, return as is
@@ -2022,6 +2118,30 @@ std::string GfxRenderer::truncatedText(const int fontId, const char* text, const
   return candidate;
 }
 
+namespace {
+
+// Byte offset of the first place a line may break inside `s` under the CJK
+// rules, or npos. Japanese and Chinese carry no spaces, so without this the
+// space walk below sees a whole sentence as one word and truncatedText eats it.
+size_t firstCjkBreakOffset(const std::string& s) {
+  const auto* ptr = reinterpret_cast<const unsigned char*>(s.c_str());
+  const auto* const start = ptr;
+  uint32_t left = utf8NextCodepoint(&ptr);
+  if (left == 0) return std::string::npos;
+  while (*ptr) {
+    const auto* const boundary = ptr;
+    const uint32_t right = utf8NextCodepoint(&ptr);
+    if (right == 0) break;
+    if (utf8HasCjkBreakOpportunity(left, right)) {
+      return static_cast<size_t>(boundary - start);
+    }
+    left = right;
+  }
+  return std::string::npos;
+}
+
+}  // namespace
+
 std::vector<std::string> GfxRenderer::wrappedText(const int fontId, const char* text, const int maxWidth,
                                                   const int maxLines, const EpdFontFamily::Style style) const {
   std::vector<std::string> lines;
@@ -2030,21 +2150,47 @@ std::vector<std::string> GfxRenderer::wrappedText(const int fontId, const char* 
 
   std::string remaining = text;
   std::string currentLine;
+  // A cut taken at a CJK boundary joins without a space; a space-delimited one keeps it.
+  bool joinTight = false;
 
   while (!remaining.empty()) {
     if (static_cast<int>(lines.size()) == maxLines - 1) {
       // Last available line: combine any word already started on this line with
       // the rest of the text, then let truncatedText fit it with an ellipsis.
-      std::string lastContent = currentLine.empty() ? remaining : currentLine + " " + remaining;
+      std::string lastContent = currentLine.empty() ? remaining : currentLine + (joinTight ? "" : " ") + remaining;
       lines.push_back(truncatedText(fontId, lastContent.c_str(), maxWidth, style));
       return lines;
     }
 
-    // Find next word
-    size_t spacePos = remaining.find(' ');
-    std::string word;
+    // A newline is a hard break: the caller asked for a line to end here, so
+    // close the current one without measuring anything.
+    const size_t nlPos = remaining.find('\n');
+    if (nlPos != std::string::npos) {
+      const std::string head = remaining.substr(0, nlPos);
+      if (!head.empty() || !currentLine.empty()) {
+        const std::string joined = currentLine.empty() ? head : currentLine + (joinTight ? "" : " ") + head;
+        lines.push_back(getTextWidth(fontId, joined.c_str(), style) <= maxWidth
+                            ? joined
+                            : truncatedText(fontId, joined.c_str(), maxWidth, style));
+      }
+      remaining.erase(0, nlPos + 1);
+      currentLine.clear();
+      joinTight = false;
+      if (static_cast<int>(lines.size()) >= maxLines) return lines;
+      continue;
+    }
 
-    if (spacePos == std::string::npos) {
+    // Find next word
+    const size_t spacePos = remaining.find(' ');
+    const size_t cjkPos = firstCjkBreakOffset(remaining);
+    std::string word;
+    bool cutAtCjk = false;
+
+    if (cjkPos != std::string::npos && (spacePos == std::string::npos || cjkPos < spacePos)) {
+      word = remaining.substr(0, cjkPos);
+      remaining.erase(0, cjkPos);  // the boundary carries no character to drop
+      cutAtCjk = true;
+    } else if (spacePos == std::string::npos) {
       word = remaining;
       remaining.clear();
     } else {
@@ -2052,7 +2198,9 @@ std::vector<std::string> GfxRenderer::wrappedText(const int fontId, const char* 
       remaining.erase(0, spacePos + 1);
     }
 
-    std::string testLine = currentLine.empty() ? word : currentLine + " " + word;
+    const std::string separator = joinTight ? "" : " ";
+    joinTight = cutAtCjk;
+    std::string testLine = currentLine.empty() ? word : currentLine + separator + word;
 
     if (getTextWidth(fontId, testLine.c_str(), style) <= maxWidth) {
       currentLine = testLine;
@@ -2642,15 +2790,29 @@ size_t GfxRenderer::getBufferSize() const { return frameBufferSize; }
 
 void GfxRenderer::displayGrayscaleBase(HalDisplay::RefreshMode fallback) const {
   absoluteGrayPlanes = false;
-  display.displayGrayscaleBase(applyPromotedRefresh(fallback), fadingFix);
+  {
+    PanelSpan span;
+    display.displayGrayscaleBase(applyPromotedRefresh(fallback), fadingFix);
+  }
+  // The grayscale paths land pixels on the panel just like displayBuffer(),
+  // so they count too. Missing one of these would be the bad direction: a
+  // screen whose gate never opens is a screen that stops answering taps.
+  paintclock::notePainted();
 }
 
 bool GfxRenderer::displayGrayscaleBase(HalDisplay::GrayscaleMode mode, HalDisplay::RefreshMode fallback) const {
   absoluteGrayPlanes = false;
-  if (!display.displayGrayscaleBase(mode, promotedRefreshPending_ ? promotedRefresh_ : fallback, fadingFix))
-    return false;
+  bool shown = false;
+  {
+    PanelSpan span;
+    shown = display.displayGrayscaleBase(mode, promotedRefreshPending_ ? promotedRefresh_ : fallback, fadingFix);
+  }
+  if (!shown) return false;
   promotedRefreshPending_ = false;
+  // Upstream widened this: Absolute and any non-Overlay mode both leave
+  // absolute planes on the panel.
   absoluteGrayPlanes = mode != HalDisplay::GrayscaleMode::Overlay;
+  paintclock::notePainted();
   return true;
 }
 
@@ -2662,18 +2824,57 @@ bool GfxRenderer::displayRetainedGrayscaleOverlay(int x, int y, int width, int h
   rotateCoordinates(orientation, x, y, &ax, &ay, panelWidth, panelHeight);
   rotateCoordinates(orientation, x + width - 1, y + height - 1, &bx, &by, panelWidth, panelHeight);
   const int x0 = std::min(ax, bx), y0 = std::min(ay, by);
-  return display.displayRetainedGrayscaleOverlay(x0, y0, std::abs(ax - bx) + 1, std::abs(ay - by) + 1, restore);
+  bool shown = false;
+  {
+    PanelSpan span;
+    shown = display.displayRetainedGrayscaleOverlay(x0, y0, std::abs(ax - bx) + 1, std::abs(ay - by) + 1, restore);
+  }
+  // Pixels reached the panel, like every other display path here.
+  if (shown) paintclock::notePainted();
+  return shown;
 }
 
-void GfxRenderer::preconditionGrayscale() const { display.preconditionGrayscale(); }
+void GfxRenderer::preconditionGrayscale() const {
+  PanelSpan span;
+  display.preconditionGrayscale();
+}
 
-void GfxRenderer::copyGrayscaleLsbBuffers() const { display.copyGrayscaleLsbBuffers(frameBuffer); }
+void GfxRenderer::preconditionGrayscale(int x, int y, int w, int h) const {
+  if (w <= 0 || h <= 0) return;
+  // Rotate the logical rect's opposite corners to physical panel coords; the
+  // physical bbox stays axis-aligned for all four orientations.
+  int ax, ay, bx, by;
+  rotateCoordinates(orientation, x, y, &ax, &ay, panelWidth, panelHeight);
+  rotateCoordinates(orientation, x + w - 1, y + h - 1, &bx, &by, panelWidth, panelHeight);
+  int x0 = ax < bx ? ax : bx, x1 = ax > bx ? ax : bx;
+  int y0 = ay < by ? ay : by, y1 = ay > by ? ay : by;
+  if (x0 < 0) x0 = 0;
+  if (y0 < 0) y0 = 0;
+  if (x1 >= panelWidth) x1 = panelWidth - 1;
+  if (y1 >= panelHeight) y1 = panelHeight - 1;
+  if (x1 < x0 || y1 < y0) return;
+  PanelSpan span;
+  display.preconditionGrayscale(static_cast<uint16_t>(x0), static_cast<uint16_t>(y0),
+                                static_cast<uint16_t>(x1 - x0 + 1), static_cast<uint16_t>(y1 - y0 + 1));
+}
 
-void GfxRenderer::copyGrayscaleMsbBuffers() const { display.copyGrayscaleMsbBuffers(frameBuffer); }
+void GfxRenderer::copyGrayscaleLsbBuffers() const {
+  PanelSpan span;
+  display.copyGrayscaleLsbBuffers(frameBuffer);
+}
+
+void GfxRenderer::copyGrayscaleMsbBuffers() const {
+  PanelSpan span;
+  display.copyGrayscaleMsbBuffers(frameBuffer);
+}
 
 void GfxRenderer::displayGrayBuffer() const {
-  display.displayGrayBuffer(fadingFix);
+  {
+    PanelSpan span;
+    display.displayGrayBuffer(fadingFix);
+  }
   absoluteGrayPlanes = false;
+  paintclock::notePainted();
 }
 
 void GfxRenderer::setRenderMode(RenderMode mode) {
@@ -2687,6 +2888,7 @@ void GfxRenderer::setRenderMode(RenderMode mode) {
 void GfxRenderer::writeGrayscalePlaneStrip(bool lsbPlane, const uint8_t* scratch, int yStart, int numRows) const {
   // Guard the uint16_t casts below: a negative would wrap to a huge length.
   assert(yStart >= 0 && numRows > 0 && yStart <= static_cast<int>(panelHeight) - numRows);
+  PanelSpan span;
   display.writeGrayscalePlaneStrip(lsbPlane, scratch, static_cast<uint16_t>(yStart), static_cast<uint16_t>(numRows));
 }
 
@@ -2706,15 +2908,27 @@ void GfxRenderer::freeBwBufferChunks() {
  * Returns true if buffer was stored successfully, false if allocation failed.
  */
 bool GfxRenderer::storeBwBuffer() {
+  // A SECOND STORE MUST NOT CLOBBER THE FIRST. There is one snapshot slot and
+  // two users of it: the grayscale page render (store, draw the gray planes,
+  // restore) and the reader's overlay, which snapshots the clean page so it
+  // can put the menu over it and take it away again. Freeing the outstanding
+  // chunks and storing on top -- what this did -- hands the first user back a
+  // frame that is not the one it saved, and on 2026-09-20 that put an X4 Pro
+  // into a refresh loop and then wedged it completely: six "already stored"
+  // lines, then DRF and gray_cleanup repeating until the log went silent and
+  // the device stopped answering its own network.
+  //
+  // Refusing costs nothing, because both users already read the answer: the
+  // page render skips its grayscale pass for that frame, and the overlay
+  // leaves overlayPageStored false and re-renders the page when it closes.
+  for (const auto* chunk : bwBufferChunks) {
+    if (chunk) {
+      LOG_ERR("GFX", "!! BW buffer already stored; refusing to overwrite the snapshot someone else is holding");
+      return false;
+    }
+  }
   // Allocate and copy each chunk
   for (size_t i = 0; i < bwBufferChunks.size(); i++) {
-    // Check if any chunks are already allocated
-    if (bwBufferChunks[i]) {
-      LOG_ERR("GFX", "!! BW buffer chunk %zu already stored - this is likely a bug, freeing chunk", i);
-      free(bwBufferChunks[i]);
-      bwBufferChunks[i] = nullptr;
-    }
-
     const size_t offset = i * BW_BUFFER_CHUNK_SIZE;
     const size_t chunkSize = std::min(BW_BUFFER_CHUNK_SIZE, static_cast<size_t>(frameBufferSize - offset));
     bwBufferChunks[i] = static_cast<uint8_t*>(malloc(chunkSize));
@@ -2760,6 +2974,7 @@ void GfxRenderer::restoreBwBuffer(const bool resyncPanelBaseline) {
   }
 
   if (resyncPanelBaseline) {
+    PanelSpan span;
     display.cleanupGrayscaleBuffers(frameBuffer);
   }
 
@@ -2773,7 +2988,10 @@ void GfxRenderer::restoreBwBuffer(const bool resyncPanelBaseline) {
  */
 void GfxRenderer::cleanupGrayscaleWithFrameBuffer() const {
   if (frameBuffer) {
-    display.cleanupGrayscaleBuffers(frameBuffer);
+    {
+      PanelSpan span;
+      display.cleanupGrayscaleBuffers(frameBuffer);
+    }
   }
 }
 

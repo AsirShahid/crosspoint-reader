@@ -185,7 +185,7 @@ std::string getPanicInfo(bool full) {
   } else {
     std::string info;
 
-    info += "CrossPoint version: " CROSSPOINT_VERSION;
+    info += "CrossPlay version: " CROSSPOINT_VERSION;
     // A lockup or hardware watchdog resets without running any panic hook, so
     // the reason and stack come back empty; the reset cause is then the only
     // way to tell those apart from a true panic.
@@ -213,6 +213,8 @@ std::string getPanicInfo(bool full) {
     return info;
   }
 }
+
+bool panicReasonRecorded() { return panicCaptureMarker == PANIC_CAPTURE_MAGIC; }
 
 bool isRebootFromPanic() {
   const auto resetReason = esp_reset_reason();

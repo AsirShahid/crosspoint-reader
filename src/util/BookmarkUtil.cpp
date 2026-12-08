@@ -25,15 +25,10 @@ std::string BookmarkUtil::getBookmarkPath(const std::string& bookPath) {
 }
 
 std::string BookmarkUtil::sanitizeBookmarkSummary(std::string summary) {
-  summary.erase(
-      std::unique(summary.begin(), summary.end(), [](char a, char b) { return std::isspace(a) && std::isspace(b); }),
-      summary.end());
-  summary.erase(std::remove(summary.begin(), summary.end(), '\n'), summary.end());
-  summary.erase(summary.begin(),
-                std::find_if(summary.begin(), summary.end(), [](unsigned char ch) { return !std::isspace(ch); }));
-  summary.erase(
-      std::find_if(summary.rbegin(), summary.rend(), [](unsigned char ch) { return !std::isspace(ch); }).base(),
-      summary.end());
+  // A run of whitespace becomes one space, and both ends are trimmed: this
+  // used to delete the newlines that survived collapsing, which joined the
+  // words either side of every line break.
+  summary = utf8CollapseWhitespace(summary);
   // Cut on a character boundary; this also drops a split character left by older firmware.
   summary.resize(utf8SafeTruncateBuffer(summary.data(), std::min<int>(summary.size(), 72)));
   return summary;

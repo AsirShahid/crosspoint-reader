@@ -18,8 +18,6 @@ struct FileInfo {
   bool isDirectory;
 };
 
-class GfxRenderer;
-
 class CrossPointWebServer {
  public:
   struct WsUploadStatus {
@@ -52,11 +50,58 @@ class CrossPointWebServer {
     size_t bufferPos = 0;
   } upload;
 
-  CrossPointWebServer();
+  // WHICH SURFACE this server exposes. Three, not a boolean, because the reason
+  // the old flag existed applies again with a different answer.
+  //
+  // The reader's web UI is unauthenticated by design -- a deliberate, temporary
+  // thing you open from a screen and close again. DeveloperOnly exists because
+  // dev mode keeps its server up for as long as the toggle is on, and serving
+  // the file manager persistently would quietly turn "I left dev mode on" into
+  // "anyone on this network can browse my card".
+  //
+  // WallpapersOnly exists for the same reason one step further: the Wallpapers
+  // app puts an address in a QR CODE and invites you to scan it, which is the
+  // opposite of deliberate-and-temporary. Reusing Full there would have meant
+  // /files, /download, /delete, /api/settings, /api/wifi (the saved network
+  // list) and WebDAV over the whole card, all reachable from a code printed on
+  // a screen. It serves one page and takes one upload.
+  enum class Surface : uint8_t {
+    Full,            // the reader's web UI: file manager, settings, WebDAV, WebSocket
+    DeveloperOnly,   // /api/dev/* and nothing else
+    WallpapersOnly,  // GET /w, its script, and PUT /w/upload. No dev routes either.
+    // NotesOnly exists for the same reason one step further again: the Notes
+    // app puts an address in a QR code and invites a phone to scan it, and what
+    // is behind that code is ONE note -- the one the reader has open -- not the
+    // card. It serves one page and reads and writes one file, whose path the
+    // app sets before begin() and the client can never name. There is nothing
+    // to validate because nothing is accepted.
+    NotesOnly,
+  };
+
+  explicit CrossPointWebServer(Surface surface = Surface::Full);
+
+  // The one file the NotesOnly surface reads and writes, and the name to show
+  // on the page. Set before begin(); the client never names either, which
+  // deletes the traversal question rather than answering it.
+  // `isList` is the KIND, from the reader, which is the only side that knows it
+  // for an empty note: a note made with + NOTE and a list made with + LIST are
+  // both an empty file until their first line.
+  void setNotesFile(const std::string& path, const std::string& displayName, const bool isList) {
+    notesPath = path;
+    notesName = displayName;
+    notesIsList = isList;
+  }
+  // True once a client has saved, so the app knows to re-read the file rather
+  // than polling the card. Cleared by the reader of it.
+  bool takeNotesChanged() {
+    const bool changed = notesChanged;
+    notesChanged = false;
+    return changed;
+  }
   ~CrossPointWebServer();
 
   // Start the web server (call after WiFi is connected)
-  void begin(GfxRenderer& renderer);
+  void begin();
 
   // Stop the web server
   void stop();
@@ -73,10 +118,35 @@ class CrossPointWebServer {
   // Returning true drops the client: the upload aborts and its partial file is removed.
   void setUploadCancelCheck(std::function<bool()> check) { uploadCancelCheck = std::move(check); }
 
+  // Get the port number
+  uint16_t getPort() const { return port; }
+
  private:
   std::unique_ptr<WebServer> server = nullptr;
   std::unique_ptr<WebSocketsServer> wsServer = nullptr;
   bool running = false;
+  const Surface surface = Surface::Full;
+  std::string notesPath;
+  std::string notesName;
+  bool notesIsList = true;
+  bool notesChanged = false;
+  bool isFull() const { return surface == Surface::Full; }
+  bool isDev() const { return surface == Surface::DeveloperOnly; }
+  bool isWallpapers() const { return surface == Surface::WallpapersOnly; }
+  bool isNotes() const { return surface == Surface::NotesOnly; }
+
+  // The wallpaper upload, streamed straight to the card. Separate from
+  // UploadState because it shares nothing with the multipart path: no
+  // filename from the client, no directory from a query string.
+  struct WallUpload {
+    HalFile file;
+    std::string target;  // the .part being written
+    std::string final;   // where it is renamed on success
+    size_t written = 0;
+    bool accepted = false;  // the precondition passed and the file opened
+    bool ok = false;        // the body arrived complete and the rename worked
+    const char* refusal = nullptr;
+  } wallUpload;
   bool apMode = false;  // true when running in AP mode, false for STA mode
   uint16_t port = 80;
   uint16_t wsPort = 81;      // WebSocket port
@@ -150,6 +220,48 @@ class CrossPointWebServer {
   void handleGetOpdsServers() const;
   void handlePostOpdsServer();
   void handleDeleteOpdsServer();
+
+  // Developer Mode endpoints. Present in every build, refused unless the
+  // setting is on AND the caller carries a token from a successful pair.
+  void handleDevPair();
+
+  // The Wallpapers surface.
+  void handleWallpaperPage() const;
+  void handleNotesPage() const;
+  void handleNotesText();
+  void handleNotesSave();
+  void handleWallpaperScript() const;
+  void handleWallpaperUpload();      // the reply, after the body
+  void handleWallpaperUploadData();  // the raw body, streamed
+  void handleDevFlash();
+  void handleDevUpload();      // POST completion
+  void handleDevUploadData();  // streaming body
+  void handleDevDisable();
+  void handleDevCrash();
+  void handleDevLog();
+#if CROSSPOINT_DEV_SERIAL_BRIDGE
+  void handleDevInput();
+  void handleDevScreen();
+  void handleDevSerial();
+#endif
+  struct DevUploadState {
+    HalFile file;
+    size_t written = 0;
+    bool ok = false;
+    bool authorised = false;  // decided at UPLOAD_FILE_START, answered at the end
+  } devUpload;
+  // Shared gate for every /api/dev/ route except pairing. Sends the refusal
+  // itself and returns false, so each handler is one line of guard.
+  // True for settings that must never be writable over the network, whatever
+  // the surface. See the definition for why devMode is one.
+  static bool isLocalOnlySetting(const char* key);
+  bool devAuthorised();
+  // Same test as devAuthorised() but SILENT. The upload data callback runs
+  // while the request body is still being parsed, and calling server->send()
+  // there corrupts the server and reboots the device -- a remote reset any
+  // unpaired caller could trigger. So the callback decides with this and the
+  // completion handler is the only thing that answers.
+  bool devTokenOk() const;
 
   // Wi-Fi credential handlers
   void handleGetWifiNetworks() const;

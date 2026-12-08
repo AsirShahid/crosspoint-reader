@@ -19,8 +19,10 @@ void KOReaderSyncClient::setRelay(const Relay newRelay) { relay = newRelay; }
 bool KOReaderSyncClient::hasRelay() { return relay != nullptr; }
 
 namespace {
-// Device identifier for CrossPoint reader
+// How this device labels itself to a sync server. DEVICE_NAME is what KOReader
+// shows in its own UI; DEVICE_ID distinguishes devices server-side.
 constexpr char DEVICE_NAME[] = "CrossPoint";
+constexpr char DEVICE_ID[] = "crosspoint-reader";
 
 // wolfSSL uses the default allocator, which can use PSRAM on supported builds.
 // Keep a free-space floor and room for a full TLS record when the server does

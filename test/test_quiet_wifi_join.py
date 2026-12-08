@@ -154,7 +154,7 @@ upload = function("performUpload() {", "onEnter() {")
 assert re.search(r"if \(autoSync\) \{\s*returnToReader\(\);\s*return;\s*\}\s*\{\s*RenderLock lock\(\*this\);\s*"
                  r"state = UPLOAD_COMPLETE;", upload), "an automatic upload still stops on the result screen"
 # Leaving after the radio was used still restarts the reader (and ble.11's test covers what follows).
-assert re.search(r"if \(wifiActivated\) \{\s*WiFi\.disconnect\(false\);\s*delay\(30\);\s*silentRestartToReader\(\);\s*\}",
+assert re.search(r"if \(wifiActivated(?: && !devmode::holdsRadio\(\))?\) \{\s*WiFi\.disconnect\(false\);\s*delay\(30\);\s*silentRestartToReader\(\);\s*\}",
                  activity)
 
 glue = r"""

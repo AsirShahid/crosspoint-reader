@@ -38,6 +38,22 @@ int bottomCornerClearance() {
   return board.bottomCornerRadius != 0 ? board.bottomCornerRadius : board.cornerRadius;
 }
 
+// fork-local seam: the position readout sits on the list rows' right edge
+// (the theme's list inset), not on a margin of its own; and on touch boards,
+// where no button hints are drawn and the band they leave is zero, it keeps a
+// margin above the glass's bottom edge it used to sit on. Both are measured
+// from the viewable area, and a board with rounded bottom corners keeps
+// upstream's corner clearance.
+int readoutEdgeMargin(const ThemeMetrics& metrics) {
+  const int inset = metrics.listInset > 0 ? metrics.listInset : SIDE_PADDING;
+  return std::max(inset, bottomCornerClearance() + SIDE_PADDING);
+}
+// The bottom margin stays SIDE_PADDING: the list above it is sized to the
+// space left, and 8px more of margin cut its last row's descenders.
+int readoutBottomMargin(const ThemeMetrics& metrics) {
+  return metrics.buttonHintsHeight > 0 ? metrics.buttonHintsHeight : SIDE_PADDING;
+}
+
 constexpr unsigned long LONG_PRESS_MS = 1000;
 
 constexpr int RECENT_TAB = 0;
@@ -1011,7 +1027,7 @@ void LibraryListActivity::buildScreen(UiScreen& screen) {
   buildHeader(screen);
   screen.setContentMarginFromScreen(
       fui::Insets{static_cast<int16_t>(metrics.topPadding + metrics.headerHeight), 0,
-                  static_cast<int16_t>(bottomInset + metrics.buttonHintsHeight + readoutReserved), 0});
+                  static_cast<int16_t>(bottomInset + readoutBottomMargin(metrics) + readoutReserved), 0});
 
   if (!degraded) buildTabBar(screen);
   if (bookRowCount() == 0) {
@@ -1044,11 +1060,11 @@ void LibraryListActivity::drawPositionReadout() const {
   snprintf(buf, sizeof(buf), positionFormat, selectedEntry() + 1, count);
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int width = renderer.getTextWidth(SMALL_FONT_ID, buf);
-  // Bottom-right of the viewable area, clear of the bezel and rounded corner.
+  // Bottom-right of the viewable area, on the list rows' right edge.
   const Rect area = UITheme::getContentArea(renderer);
-  const int right = std::max(renderer.getScreenWidth() - area.x - area.width, bottomCornerClearance());
-  const int x = renderer.getScreenWidth() - right - width - SIDE_PADDING;
-  const int y = area.y + area.height - metrics.buttonHintsHeight - renderer.getLineHeight(SMALL_FONT_ID);
+  const int right = renderer.getScreenWidth() - area.x - area.width;
+  const int x = renderer.getScreenWidth() - right - width - readoutEdgeMargin(metrics);
+  const int y = area.y + area.height - readoutBottomMargin(metrics) - renderer.getLineHeight(SMALL_FONT_ID);
   renderer.drawText(SMALL_FONT_ID, x, y, buf, true);
 }
 

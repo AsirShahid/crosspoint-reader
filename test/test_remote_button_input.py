@@ -27,6 +27,8 @@ stub = r"""
 #pragma once
 #include <cstdint>
 struct HalGPIO {
+  // CrossPlay: MappedInputManager's release gate (util/ButtonReleaseGate.h)
+  // names the six navigation buttons, and update() settles it every frame.
   enum { BTN_BACK, BTN_CONFIRM, BTN_LEFT, BTN_RIGHT, BTN_UP, BTN_DOWN, BTN_POWER };
   bool pressed = false, released = false, held = false;
   bool physicalPowerHeld = false;
@@ -51,6 +53,7 @@ struct HalGPIO {
 """
 harness = r"""
 #include <cassert>
+#define LOG_DBG(...) ((void)0)  // CrossPlay: the release gate logs an arm
 #include "MappedInputManager.h"
 class GfxRenderer {};
 namespace BoardConfig {
@@ -414,7 +417,11 @@ main_source = (ROOT / "src/main.cpp").read_text()
 # Rejected wakes must return to sleep before any frontlight restoration.
 wake_validation = main_source.index("  switch (wakeupReason) {")
 wake_validation_end = main_source.index("\n  }\n", wake_validation) + len("\n  }\n")
-frontlight_init = main_source.index("  Frontlight.begin(")
+# CrossPlay: Frontlight.begin(on=false) runs before the switch so every path,
+# the sleeping ones included, drives the pad to a known off. The restoration
+# this check guards is the setOn(true) that wakepolicy gates after the switch.
+assert "  Frontlight.begin(SETTINGS.frontlightBrightness, SETTINGS.frontlightWarmth, /*on=*/false);" in main_source
+frontlight_init = main_source.index("  if (wakepolicy::restoreFrontlight(")
 assert wake_validation_end < frontlight_init < main_source.index("  handleSlideSwitch();", wake_validation_end)
 release_guard = main_source.split("  if (mappedInputManager.wasPowerReleaseConsumed()) {", 1)[1].split(
     "  const bool powerDoubleClickEnabled =", 1)[0]
@@ -461,7 +468,9 @@ with tempfile.TemporaryDirectory() as directory:
         for touch in (0, 1):
             subprocess.run([
                 "c++", "-std=c++20", *hook_flags, f"-DFREEINK_CAP_TOUCH={touch}", "-I", str(directory),
-                "-I", str(ROOT / "src"), str(cpp), "-o", str(executable),
+                "-I", str(ROOT / "src"), str(cpp),
+                # CrossPlay: the release gate update() settles every frame.
+                str(ROOT / "src/util/ButtonReleaseGate.cpp"), "-o", str(executable),
             ], check=True)
             subprocess.run([str(executable)], check=True)
 print("Remote button input regression checks passed")

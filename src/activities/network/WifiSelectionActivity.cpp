@@ -9,11 +9,15 @@
 #include <esp_mac.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <ctime>
 
 #include "CrossPointSettings.h"
+#include "DevMode.h"
 #include "MappedInputManager.h"
 #include "WifiCredentialStore.h"
 #include "activities/util/KeyboardEntryActivity.h"
+#include "apps_local/ClockFloor.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/PluginEvents.h"
@@ -24,6 +28,12 @@ namespace {
 constexpr fui::ActionId ACTION_ROW = 1;
 constexpr fui::ActionId ACTION_SCAN = 2;
 constexpr fui::ActionId ACTION_PROMPT = 3;
+
+// CrossPlay: system time follows the RTC, so a wall clock earlier than the day
+// this firmware was built can only be a reset or never-set RTC, never a real
+// date. The day, not the year: a Sticky's RTC read 2026-02-06 on 2026-11-17,
+// which the year alone let through on every join. apps_local/ClockFloor.h.
+bool clockPredatesBuild() { return !clockfloor::trusted(static_cast<int64_t>(time(nullptr))); }
 }  // namespace
 
 WifiSelectionActivity::WifiSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -90,6 +100,15 @@ void WifiSelectionActivity::onPromptEvent(const fui::ActionEvent& event, void* u
 void WifiSelectionActivity::onEnter() {
   Activity::onEnter();
 
+  // This screen's whole job is to take the radio: it disconnects and then
+  // sweeps every channel scanning. Dev mode, still holding an association,
+  // would read that as its connection dropping and start rejoining the OLD
+  // network underneath the user picking a new one -- two joins racing over one
+  // radio, while the scan they are fighting is what the user is looking at.
+  // resume() re-reads the network afterwards rather than assuming, which is
+  // exactly right for a screen that exists to change it.
+  devmode::pause();
+
   // Load saved WiFi credentials - SD card operations need lock as we use SPI
   // for both
   {
@@ -107,6 +126,7 @@ void WifiSelectionActivity::onEnter() {
   selectedSSID.clear();
   connectedIP.clear();
   connectionError.clear();
+  autoConnectError.clear();
   enteredPassword.clear();
   usedSavedPassword = false;
   savePromptSelection = 0;
@@ -177,9 +197,20 @@ void WifiSelectionActivity::onExit() {
   // up the scan and task.
 
   LOG_DBG("WIFI", "Free heap at onExit end: %d bytes", ESP.getFreeHeap());
+
+  // Last, after scanDelete(). resume() no longer joins synchronously -- it asks
+  // update() to do it on the next loop pass -- so this is no longer load-bearing
+  // for that reason. It stays last because the meaning is right: hand the radio
+  // back once this screen has finished with it, not while it still is.
+  devmode::resume();
 }
 
 void WifiSelectionActivity::startWifiScan(const bool autoScan) {
+  // A rescan the USER asked for is a fresh start, so an old auto-connect
+  // reason must not outlive it. An auto-scan is the continuation of the
+  // attempt that set the reason (handleAutoConnectFailure calls this), so it
+  // keeps it.
+  if (!autoScan) autoConnectError.clear();
   autoConnecting = autoScan;
   manualNetworkListRequested = false;
   listNav.reset();
@@ -424,7 +455,13 @@ bool WifiSelectionActivity::tryNextSavedNetworkFromScan() {
 }
 
 void WifiSelectionActivity::handleAutoConnectFailure() {
-  LOG_DBG("WIFI", "Saved network failed: %s", selectedSSID.c_str());
+  LOG_DBG("WIFI", "Saved network failed: %s (%s)", selectedSSID.c_str(), connectionError.c_str());
+  // Both callers set connectionError immediately before calling this, and this
+  // is the only route out of an auto-connect attempt -- so carrying it over
+  // here rather than at each call site means a third failure branch cannot
+  // land without the reason coming with it. The user never sees
+  // CONNECTION_FAILED on this path; the network list shows it instead.
+  autoConnectError = connectionError;
   WiFi.disconnect();
 
   if (!networks.empty()) {
@@ -446,6 +483,11 @@ void WifiSelectionActivity::showNetworkListFromAutoConnect() {
   WiFi.disconnect();
   autoConnecting = false;
   manualNetworkListRequested = true;
+  // The line says why auto-connect GAVE UP; the user just cancelled it
+  // instead. Whatever an earlier saved network reported belongs to an attempt
+  // they interrupted -- kept, it would explain a failure they never watched
+  // happen, next to a network the list gives them no way to connect it to.
+  autoConnectError.clear();
 
   if (networks.empty()) {
     startWifiScan(false);
@@ -463,6 +505,9 @@ void WifiSelectionActivity::attemptConnection() {
   connectionStartTime = millis();
   connectedIP.clear();
   connectionError.clear();
+  // A manual attempt supersedes whatever auto-connect had to report; an
+  // auto-connect attempt is still the run that will set it if it fails.
+  if (!autoConnecting) autoConnectError.clear();
   requestUpdate();
 
   WiFi.persistent(false);  // Credentials are managed by WifiCredentialStore; suppress SDK NVS auto-connect
@@ -475,13 +520,13 @@ void WifiSelectionActivity::attemptConnection() {
   WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
   WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
 
-  // Set hostname so routers show "CrossPoint-Reader-AABBCCDDEEFF" instead of "esp32-XXXXXXXXXXXX"
+  // Set hostname so routers show "CrossPlay-AABBCCDDEEFF" instead of "esp32-XXXXXXXXXXXX"
   uint8_t mac[6] = {};
   const esp_err_t macResult = esp_read_mac(mac, ESP_MAC_WIFI_STA);
   if (macResult == ESP_OK) {
-    char hostname[sizeof("CrossPoint-Reader-") + 12];
-    snprintf(hostname, sizeof(hostname), "CrossPoint-Reader-%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3],
-             mac[4], mac[5]);
+    char hostname[sizeof("CrossPlay-") + 12];
+    snprintf(hostname, sizeof(hostname), "CrossPlay-%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3], mac[4],
+             mac[5]);
     WiFi.setHostname(hostname);
   } else {
     LOG_ERR("WIFI", "Failed to read station MAC for hostname (err=%d)", static_cast<int>(macResult));
@@ -519,10 +564,14 @@ void WifiSelectionActivity::checkConnectionStatus() {
             WiFi.RSSI());
 #endif
 
-    // Sync RTC from NTP on the first successful WiFi connection only. The DS3231
-    // drifts ~2 ppm so one sync is enough; users can force a re-sync from
-    // Settings > System > Clock > Sync clock now.
-    if (halClock.isAvailable() && !SETTINGS.clockHasBeenSynced) {
+    // Sync RTC from NTP on the first successful WiFi connection, and again
+    // whenever the clock reads earlier than the year this firmware was built.
+    // The DS3231 drifts ~2 ppm so a synced clock stays right, but it comes up
+    // at 2000-01-01 after full power loss, and the synced-once flag alone
+    // would suppress the correction forever; a pre-build-year date is not a
+    // time, it is a reset. Users can force a re-sync from Settings > System >
+    // Clock > Sync clock now.
+    if (halClock.isAvailable() && (!SETTINGS.clockHasBeenSynced || clockPredatesBuild())) {
       if (halClock.syncFromNTP()) {
         SETTINGS.clockHasBeenSynced = 1;
         SETTINGS.saveToFile();
@@ -601,6 +650,10 @@ void WifiSelectionActivity::loop() {
     if (autoConnecting && mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
       autoConnecting = false;
       manualNetworkListRequested = true;
+      // The same cancel as showNetworkListFromAutoConnect(), one state earlier:
+      // this one interrupts the rescan that a failure started rather than the
+      // next attempt. Same reason to drop the reason.
+      autoConnectError.clear();
       requestUpdate();
     }
     processWifiScanResults();
@@ -860,9 +913,21 @@ void WifiSelectionActivity::render(RenderLock&&) {
   // safe-area `screen` would inset it twice.
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight},
                  tr(STR_WIFI_NETWORKS), countStr);
+  // fork-local seam: the sub-band below the header spans the panel, as every
+  // other screen's does; clipped to the bezel's safe area its rule stopped 3px
+  // short of both edges.
+  //
+  // Why the remembered network failed, on the screen the user is actually
+  // handed. Auto-connect returns to the list rather than to CONNECTION_FAILED,
+  // so this line is the only place the reason is ever visible -- the log line
+  // that carries it is LOG_DBG, which is compiled out of every release build.
+  // The MAC keeps its slot (the right-hand label): it is what a user needs
+  // when the router filters by address, which is one of the ways this fails.
+  const bool showingAutoConnectError = state == WifiSelectionState::NETWORK_LIST && !autoConnectError.empty();
   GUI.drawSubHeader(renderer,
-                    Rect{screen.x, metrics.topPadding + metrics.headerHeight, screen.width, metrics.tabBarHeight},
-                    cachedMacAddress.c_str());
+                    Rect{0, metrics.topPadding + metrics.headerHeight, renderer.getScreenWidth(), metrics.tabBarHeight},
+                    showingAutoConnectError ? autoConnectError.c_str() : cachedMacAddress.c_str(),
+                    showingAutoConnectError ? cachedMacAddress.c_str() : nullptr);
 
   switch (state) {
     case WifiSelectionState::AUTO_CONNECTING:

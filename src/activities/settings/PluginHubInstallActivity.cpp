@@ -7,6 +7,7 @@
 
 #include <utility>
 
+#include "DevMode.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "components/CatalogScreens.h"
 #include "util/PluginLocations.h"
@@ -124,8 +125,13 @@ void PluginHubInstallActivity::cleanupStagedFiles() {
 }
 
 void PluginHubInstallActivity::wifiSelectionCancelled() {
-  WiFi.disconnect(true);
-  WiFi.mode(WIFI_OFF);
+  // Not ours to drop if Developer Mode raised it: the picker hands the radio
+  // back to devmode:: on its way out, and turning it off here would cut the
+  // Wi-Fi flash surface off with the toggle still reading On.
+  if (!devmode::holdsRadio()) {
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+  }
   ActivityResult result;
   result.isCancelled = true;
   setResult(std::move(result));

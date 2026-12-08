@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Files - CrossPoint Reader</title>
+  <title>Files - CrossPlay</title>
   <style>
     .page-header {
       display: flex;
@@ -1217,7 +1217,7 @@
 
   if (currentPath !== '/') {
     const leaf = currentPath.split('/').filter(Boolean).pop();
-    if (leaf) document.title = leaf + ' - Files - CrossPoint Reader';
+    if (leaf) document.title = leaf + ' - Files - CrossPlay';
   }
 
   // Network status monitoring
@@ -2731,7 +2731,9 @@ let ENABLE_GRAYSCALE = DEFAULT_ENABLE_GRAYSCALE;
 let ENABLE_AUTO_CROP = DEFAULT_ENABLE_AUTO_CROP;
 let HANDEDNESS = 'right'; // 'right' = clockwise (right-handed), 'left' = counter-clockwise (left-handed)
 let OVERLAP_PERCENT = 5; // Minimum overlap percentage for splits (5%, 10%, 15%)
-const UPLOAD_SETTINGS_STORAGE_KEY = 'crosspoint.files.uploadSettings.v1';
+const UPLOAD_SETTINGS_STORAGE_KEY = 'crossplay.files.uploadSettings.v1';
+// Read-only fallback for browsers that remembered settings under the pre-fork name.
+const LEGACY_UPLOAD_SETTINGS_STORAGE_KEY = 'crosspoint.files.uploadSettings.v1';
 const DEFAULT_UPLOAD_SETTINGS = Object.freeze({
   convertBeforeUpload: false,
   renameFromMetadata: false,
@@ -2779,7 +2781,9 @@ function applyUploadSettings(settings = {}) {
 
 function restoreUploadSettingsFromStorage() {
   try {
-    const saved = JSON.parse(localStorage.getItem(UPLOAD_SETTINGS_STORAGE_KEY) || 'null');
+    const stored = localStorage.getItem(UPLOAD_SETTINGS_STORAGE_KEY)
+      ?? localStorage.getItem(LEGACY_UPLOAD_SETTINGS_STORAGE_KEY);
+    const saved = JSON.parse(stored || 'null');
     applyUploadSettings(saved?.rememberSettings ? saved : undefined);
   } catch (e) {
     console.warn('Could not read remembered upload settings:', e);
@@ -2792,10 +2796,12 @@ function updateUploadSettingsPersistence() {
   try {
     if (!document.getElementById('rememberUploadSettings')?.checked) {
       localStorage.removeItem(UPLOAD_SETTINGS_STORAGE_KEY);
+      localStorage.removeItem(LEGACY_UPLOAD_SETTINGS_STORAGE_KEY);
       return;
     }
     const settings = { ...getCurrentUploadSettings(), rememberSettings: true };
     localStorage.setItem(UPLOAD_SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    localStorage.removeItem(LEGACY_UPLOAD_SETTINGS_STORAGE_KEY);
   } catch (e) {
     console.warn('Could not save upload settings:', e);
   }
@@ -3196,7 +3202,7 @@ function exportLogToFile(filename = null, isBatch = false) {
   }
   // Extract text from log entries
   const entries = logContainer.querySelectorAll('.log-entry');
-  let logText = `CrossPoint Reader ${crosspointVersion} - EPUB Conversion Log\n`;
+  let logText = `CrossPlay ${crosspointVersion} - EPUB Conversion Log\n`;
   logText += `Generated: ${new Date().toLocaleString()}\n`;
   logText += `${'='.repeat(60)}\n\n`;
 

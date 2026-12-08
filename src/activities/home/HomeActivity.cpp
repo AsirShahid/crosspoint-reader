@@ -18,9 +18,12 @@
 #include <cstring>
 #include <vector>
 
+#include "../../apps_local/Shelf.h"  // fork-local seam
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "HapticFeedback.h"
+#include "HomeMenuFit.h"    // fork-local seam
+#include "HomeShelfRows.h"  // fork-local
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
 #include "RecentBooksStore.h"
@@ -28,8 +31,19 @@
 #include "fontIds.h"
 #include "util/BookProgress.h"
 
+// --- fork-local seam ---------------------------------------------------
+// How many rows indexToMenuItem() walks. Never the recent books, in any theme,
+// including RoundedRaff's Continue Reading row: the dispatch has already
+// subtracted the books. See HomeShelfRows.h.
+int HomeActivity::upstreamMenuRows() const { return homeshelf::upstreamRows(slotItem() != HomeMenuItem::NONE); }
+
 int HomeActivity::getMenuItemCount() const {
-  int count = 4;  // File Browser, Library, File transfer, Settings
+  // --- fork-local seam ---------------------------------------------------
+  // The shelf's folders (GAMES, APPS) are appended after upstream's rows, so
+  // upstream's indices never shift and indexToMenuItem()/menuItemToIndex() stay
+  // untouched. Everything below returns NONE for our indices, which is what the
+  // dispatch switch's default case picks up. See src/apps_local/Shelf.h.
+  int count = 4 + shelf::folderCount();  // File Browser, Library, File transfer, Settings, + ours
   if (!recentBooks.empty()) {
     count += recentBooks.size();
   }
@@ -214,6 +228,10 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
             book.coverBmpPath = "";
           }
           coverRendered = false;
+          // fork-local seam: the stored snapshot is the placeholder this
+          // thumbnail replaces. Restored under the new cover, its frame showed
+          // through around it (RoundedRaff drew a ghost second outline).
+          coverBufferStored = false;
           requestUpdate();
         } else if (FsHelpers::hasXtcExtension(book.path)) {
           // Handle XTC file
@@ -231,6 +249,7 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
               book.coverBmpPath = "";
             }
             coverRendered = false;
+            coverBufferStored = false;  // fork-local seam: as for EPUB above
             requestUpdate();
           }
         }
@@ -276,6 +295,22 @@ void HomeActivity::onEnter() {
 
   const auto base = static_cast<int>(recentBooks.size());
   selectorIndex = initialMenuItem == HomeMenuItem::NONE ? 0 : base + menuItemToIndex(initialMenuItem, slotItem());
+
+  // fork-local seam: goHome() restores the selection by matching the departing
+  // activity's name against HomeMenuItem, which cannot know about shelf rows,
+  // so leaving GAMES would otherwise drop the cursor on Browse Files. Only when
+  // the shelf was what we came back from: see shelf::takeHomeReturn().
+  if (shelf::takeHomeReturn()) {
+    if (const int shelfRow = shelf::lastFolderOnHome(); shelfRow >= 0) {
+      selectorIndex = homeshelf::selectorForFolder(shelfRow, base, slotItem() != HomeMenuItem::NONE);
+    }
+  }
+
+  // fork-local seam: boot straight into a named app when the environment asks
+  // for one (the site's installer preview, CROSSPLAY_AUTOSTART=chess ./bin/sim).
+  // Fires once per process; on hardware getenv finds nothing and this is free.
+  // Safe from onEnter because replaceActivity defers to the end of the loop.
+  shelf::autostartFromEnv(renderer, mappedInput);
 
   // Trigger first update
   requestUpdate();
@@ -356,8 +391,13 @@ void HomeActivity::loop() {
       case HomeMenuItem::SETTINGS_MENU:
         onSettingsOpen();
         break;
-      default:
+      default: {
+        // fork-local seam: anything past upstream's rows is a shelf folder.
+        const int shelfRow = homeshelf::folderAt(selectorIndex, static_cast<int>(recentBooks.size()),
+                                                 slotItem() != HomeMenuItem::NONE, shelf::folderCount());
+        if (shelfRow >= 0) shelf::openFolder(shelfRow, renderer, mappedInput);
         break;
+      }
     }
   };
 
@@ -436,6 +476,12 @@ void HomeActivity::loop() {
     return;
   }
 
+  // Hit areas follow the DRAWN geometry, not the metrics table: render() may
+  // shrink the cover tile to fit the menu, which moves everything below it up
+  // by the shrink. Before the first render (menuTopRendered == 0) fall back to
+  // the static formula, which is what render() uses when nothing shrank.
+  const int coverBottomDrawn =
+      menuTopRendered > 0 ? coverRectY + coverRectH : metrics.homeTopPadding + metrics.homeCoverTileHeight;
   // Match the rendered cover grid, which lays tiles inside getContentArea()
   // (origin content.x + contentSidePadding, span content.width). Using
   // screen-relative getScreenWidth()/contentSidePadding here offset the touch
@@ -446,8 +492,7 @@ void HomeActivity::loop() {
   const int coverColumnWidth = (content.width - 2 * metrics.contentSidePadding) / coverColumnCount;
   int touchedBook = -1;
   const auto coverTouch = mappedInput.colTouch(touchedBook, content.x + metrics.contentSidePadding, coverColumnWidth,
-                                               recentCount, metrics.homeTopPadding,
-                                               metrics.homeTopPadding + metrics.homeCoverTileHeight, coverColumnWidth);
+                                               recentCount, metrics.homeTopPadding, coverBottomDrawn, coverColumnWidth);
   if (coverTouch != MappedInputManager::RowTouch::None) {
     if (coverTouch == MappedInputManager::RowTouch::Down) {
       if (selectorIndex != touchedBook) {
@@ -462,18 +507,22 @@ void HomeActivity::loop() {
     return;
   }
 
-  const int menuTop = metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset;
+  const int menuTop = menuTopRendered > 0
+                          ? menuTopRendered + menuLeadInRendered
+                          : metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset;
   const int renderedMenuCount =
       menuCount - (metrics.homeContinueReadingInMenu ? 0 : static_cast<int>(recentBooks.size()));
   int menuRow = -1;
-  // Row height from the theme, not the metrics table: RoundedRaff draws
-  // font-derived rows and the touch grid must match the visuals exactly.
-  const int menuRowHeight = GUI.getMenuRowHeight(renderer);
-  const auto menuTouch = mappedInput.rowTouch(menuRow, menuTop, menuRowHeight + metrics.menuSpacing, renderedMenuCount,
-                                              0, INT32_MAX, menuRowHeight);
+  // Row height as drawn, not the metrics table: RoundedRaff draws font-derived
+  // rows, render() may have fitted shorter ones, and the touch grid must match
+  // the visuals exactly.
+  const int menuRowHeight = menuRowHeightRendered > 0 ? menuRowHeightRendered : GUI.getMenuRowHeight(renderer);
+  const int rowSpacing = menuSpacingRendered > 0 ? menuSpacingRendered : metrics.menuSpacing;
+  const auto menuTouch = mappedInput.rowTouch(menuRow, menuTop, menuRowHeight + rowSpacing, renderedMenuCount, 0,
+                                              INT32_MAX, menuRowHeight);
   if (menuTouch != MappedInputManager::RowTouch::None) {
     const int touchedIndex =
-        metrics.homeContinueReadingInMenu ? menuRow : menuRow + static_cast<int>(recentBooks.size());
+        homeshelf::selectorForMenuRow(menuRow, static_cast<int>(recentBooks.size()), metrics.homeContinueReadingInMenu);
     if (menuTouch == MappedInputManager::RowTouch::Down) {
       if (selectorIndex != touchedIndex) {
         selectorIndex = touchedIndex;
@@ -553,18 +602,6 @@ void HomeActivity::render(RenderLock&&) {
                  metrics.homeContinueReadingInMenu && !recentBooks.empty() ? recentBooks[0].title.c_str() : nullptr,
                  nullptr, false);
 
-  // Record the tile rect so storeCoverBuffer (called from the theme) knows
-  // which sub-region of the framebuffer to snapshot. ~16 KB in Portrait
-  // instead of the 48 KB full framebuffer the previous bind captured.
-  coverRectX = content.x;
-  coverRectY = metrics.homeTopPadding;
-  coverRectW = content.width;
-  coverRectH = metrics.homeCoverTileHeight;
-
-  GUI.drawRecentBookCover(renderer, Rect{content.x, metrics.homeTopPadding, content.width, metrics.homeCoverTileHeight},
-                          recentBooks, selectorIndex, coverRendered, coverBufferStored, bufferRestored,
-                          std::bind(&HomeActivity::storeCoverBuffer, this), continueReadingProgress);
-
   // Build menu items dynamically
   std::vector<const char*> menuItems = {tr(STR_BROWSE_FILES), tr(STR_LIBRARY), tr(STR_FILE_TRANSFER),
                                         tr(STR_SETTINGS_TITLE)};
@@ -581,15 +618,77 @@ void HomeActivity::render(RenderLock&&) {
     menuIcons.insert(menuIcons.begin(), Book);
   }
 
+  // fork-local seam: the shelf's folders, appended last so upstream's indices
+  // hold. Raw titles rather than tr(): routing them through i18n would mean
+  // editing lib/I18n/translations/*.yaml per folder.
+  for (int i = 0; i < shelf::folderCount(); ++i) {
+    menuItems.push_back(shelf::folders()[i].title);
+    menuIcons.push_back(shelf::folders()[i].icon);
+  }
+
+  // --- fork-local seam ---------------------------------------------------
+  // The shelf's folders (GAMES, APPS) are appended to upstream's rows, and
+  // RoundedRaff adds a Continue Reading row of its own once a book has been
+  // opened. drawButtonMenu lays rows at a fixed pitch and ignores the rect
+  // height, so a row that does not fit is drawn off-screen and simply is not
+  // there -- and the home menu does not scroll, so it cannot be reached at all.
+  // APPS is the last row, which is how an app inside it would vanish.
+  //
+  // Fit the menu under the cover tile: gaps give first, then rows, then the
+  // bottom margin. The rule and why are in HomeMenuFit.h (host-tests/homefit).
+  const int coverTileHeight = metrics.homeCoverTileHeight;
+  const int tileGap = coverTileHeight > 0 ? metrics.verticalSpacing : 0;
+  const int menuRectTop = metrics.homeTopPadding + coverTileHeight + tileGap + metrics.homeMenuTopOffset;
+  // BaseTheme::drawButtonMenu (Classic) draws its first row one verticalSpacing
+  // below the rect it is given; the other themes draw at the rect's top.
+  const int menuLeadIn = SETTINGS.uiTheme == CrossPointSettings::CLASSIC ? metrics.verticalSpacing : 0;
+  homefit::Input fitIn{};
+  fitIn.rows = static_cast<int>(menuItems.size());
+  // getMenuRowHeight() rather than metrics.menuRowHeight: RoundedRaff marks its
+  // metric as non-authoritative and derives the drawn height from the renderer.
+  fitIn.rowHeight = GUI.getMenuRowHeight(renderer);
+  fitIn.rowGap = metrics.menuSpacing;
+  fitIn.menuTop = menuRectTop;
+  fitIn.leadIn = menuLeadIn;
+  fitIn.pageHeight = pageHeight;
+  fitIn.hintsHeight = metrics.buttonHintsHeight;
+  fitIn.sidePadding = metrics.contentSidePadding;
+  const homefit::Fit fit = homefit::fit(fitIn);
+  if (!fit.fits) {
+    LOG_ERR("HOME", "%d menu rows need %dpx; they do not fit", fitIn.rows,
+            homefit::need(fitIn.rows, fit.rowHeight, fit.rowGap));
+  }
+  const int menuRowHeight = fit.rowHeight;
+  const int menuSpacing = fit.rowGap;
+  const int menuRectBottom = fit.menuBottom;
+  // Drawn and hit-tested with the same numbers, or taps drift further off with
+  // every row down the list.
+  menuSpacingRendered = menuSpacing;
+  menuRowHeightRendered = menuRowHeight;
+  menuLeadInRendered = menuLeadIn;
+
+  // Recorded so storeCoverBuffer (called from the theme) knows which
+  // sub-region of the framebuffer to snapshot, rather than all 48 KB.
+  coverRectX = content.x;
+  coverRectY = metrics.homeTopPadding;
+  coverRectW = content.width;
+  coverRectH = coverTileHeight;
+  // The menu rect's top; the touch grid in loop() adds menuLeadInRendered to
+  // reach the first row, exactly as drawButtonMenu below does.
+  menuTopRendered = menuRectTop;
+
+  if (coverTileHeight > 0) {
+    GUI.drawRecentBookCover(renderer, Rect{content.x, metrics.homeTopPadding, content.width, coverTileHeight},
+                            recentBooks, selectorIndex, coverRendered, coverBufferStored, bufferRestored,
+                            std::bind(&HomeActivity::storeCoverBuffer, this), continueReadingProgress);
+  }
+
   GUI.drawButtonMenu(
-      renderer,
-      Rect{content.x, metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset, content.width,
-           pageHeight - (metrics.headerHeight + metrics.homeTopPadding + metrics.verticalSpacing +
-                         metrics.homeMenuTopOffset + metrics.buttonHintsHeight)},
+      renderer, Rect{content.x, menuRectTop, content.width, menuRectBottom - menuRectTop},
       static_cast<int>(menuItems.size()),
       metrics.homeContinueReadingInMenu ? selectorIndex : selectorIndex - recentBooks.size(),
       [&menuItems](int index) { return std::string(menuItems[index]); },
-      [&menuIcons](int index) { return menuIcons[index]; });
+      [&menuIcons](int index) { return menuIcons[index]; }, menuSpacing, menuRowHeight);
 
   const auto labels = mappedInput.mapLabels(recentBooks.empty() ? "" : tr(STR_RESUME), tr(STR_SELECT), tr(STR_DIR_UP),
                                             tr(STR_DIR_DOWN));

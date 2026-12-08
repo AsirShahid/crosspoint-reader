@@ -3,6 +3,7 @@ _language_code: "PL"
 _order: "13"
 _bcp47: "pl"
 
+STR_CROSSPLAY: "CrossPlay"
 STR_CROSSPOINT: "CrossPoint"
 STR_BOOTING: "Uruchamianie"
 STR_SLEEPING: "Uśpienie"
