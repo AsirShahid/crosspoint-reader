@@ -40,4 +40,23 @@ uint32_t computeSeqCrc(uint32_t seq);
 // Returns true on success.
 bool switchTo(const esp_partition_t* dest);
 
+// Rollback. switchTo() stamps the new slot ESP_OTA_IMG_NEW, and the bootloader
+// (built with CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE) boots it once in
+// PENDING_VERIFY. main.cpp overrides verifyRollbackLater(), so nothing confirms
+// that image until it has proved itself; a reset before then makes the
+// bootloader mark it ABORTED and boot the previous slot.
+//
+// Confirms the running image if, and only if, it is still PENDING_VERIFY.
+// Idempotent; a USB-flashed image (otadata state undefined) or an already
+// confirmed one is left alone. Every update path calls this before it writes
+// the other slot: esp_ota_begin() refuses with ESP_ERR_OTA_ROLLBACK_INVALID_STATE
+// while the running image is unconfirmed, and the raw SD path would otherwise
+// overwrite the only image the bootloader could fall back to.
+// `why` goes in the log. Returns false only when confirming failed.
+bool confirmRunningImage(const char* why);
+
+// True, and logged, when the other app slot holds an update the bootloader
+// rolled back (ABORTED) or the app rejected (INVALID).
+bool lastUpdateRolledBack();
+
 }  // namespace ota_boot

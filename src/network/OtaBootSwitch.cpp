@@ -1,6 +1,7 @@
 #include "OtaBootSwitch.h"
 
 #include <Logging.h>
+#include <esp_ota_ops.h>
 #include <esp_rom_crc.h>
 #include <spi_flash_mmap.h>
 #include <string.h>
@@ -80,6 +81,30 @@ bool switchTo(const esp_partition_t* dest) {
 
   LOG_INF("BOOT", "otadata: wrote slot=%d seq=%u crc=0x%08x -> %s", targetSlot, static_cast<unsigned>(newSeq),
           static_cast<unsigned>(next.crc), dest->label);
+  return true;
+}
+
+bool confirmRunningImage(const char* why) {
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  esp_ota_img_states_t state;
+  if (running == nullptr || esp_ota_get_state_partition(running, &state) != ESP_OK) return true;
+  if (state != ESP_OTA_IMG_PENDING_VERIFY) return true;
+  const esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+  if (err != ESP_OK) {
+    LOG_ERR("BOOT", "could not confirm new firmware in %s (%s): %s", running->label, why, esp_err_to_name(err));
+    return false;
+  }
+  LOG_INF("BOOT", "new firmware in %s confirmed (%s); rollback cancelled", running->label, why);
+  return true;
+}
+
+bool lastUpdateRolledBack() {
+  const esp_partition_t* other = esp_ota_get_next_update_partition(nullptr);
+  esp_ota_img_states_t state;
+  if (other == nullptr || other == esp_ota_get_running_partition()) return false;
+  if (esp_ota_get_state_partition(other, &state) != ESP_OK) return false;
+  if (state != ESP_OTA_IMG_ABORTED && state != ESP_OTA_IMG_INVALID) return false;
+  LOG_ERR("BOOT", "the update in %s did not start cleanly and was rolled back", other->label);
   return true;
 }
 

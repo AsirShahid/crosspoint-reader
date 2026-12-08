@@ -18,6 +18,7 @@
 
 #include "FirmwareBoardTag.h"
 #include "FirmwareFlasher.h"
+#include "OtaBootSwitch.h"
 #include "ReleaseSources.h"
 #include "UpdateSlot.h"
 
@@ -194,6 +195,10 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
             static_cast<size_t>(updatePartition->size), updatePartition->label);
     return TOO_LARGE_ERROR;
   }
+
+  // esp_ota_begin() refuses (ESP_ERR_OTA_ROLLBACK_INVALID_STATE) while the
+  // running image is still PENDING_VERIFY; an image that got this far works.
+  ota_boot::confirmRunningImage("wifi-ota");
 
   esp_ota_handle_t otaHandle = 0;
   esp_err_t esp_err = esp_ota_begin(updatePartition, OTA_SIZE_UNKNOWN, &otaHandle);

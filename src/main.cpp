@@ -105,6 +105,9 @@ static constexpr uint64_t kTimerWakeMicros = static_cast<uint64_t>(CROSSPLAY_TIM
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/DeviceReport.h"
+#if !defined(SIMULATOR)
+#include "network/OtaBootSwitch.h"
+#endif
 #if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
 #include "network/WolfsslPsramAllocators.h"
 #endif
@@ -229,6 +232,42 @@ enum class BootResume : uint8_t {
 static bool deepSleepInProgress = false;
 static unsigned long lastInputTime = 0;
 
+// FORK: OTA ROLLBACK THAT ACTUALLY FIRES. The bootloader is built with
+// CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE, and both updaters stamp the new slot
+// ESP_OTA_IMG_NEW, so its first boot runs in PENDING_VERIFY. But the Arduino
+// core's initArduino() confirms a PENDING_VERIFY image before setup() runs
+// unless the app overrides this weak C symbol, so an update that crashed in
+// setup() or on its first paint was already "good" and boot-looped forever: a
+// USB reflash. Deferring the confirmation means a new image that never reaches
+// a working main loop is marked ABORTED by the bootloader at the next reset,
+// which boots the previous slot instead. Must be extern "C":
+// esp32-hal-misc.c declares it from C. See ota_boot::confirmRunningImage().
+#if !defined(SIMULATOR)
+extern "C" bool verifyRollbackLater() { return true; }
+#endif
+
+// Set at the end of a setup() that routed to a real activity. The SD-card-error
+// early return never sets it, so firmware that cannot mount the card is not
+// confirmed and the next reset rolls back to the version that could.
+static bool setupCompleted = false;
+static bool firmwareConfirmed = false;
+// How long a new image's main loop must run before it counts as working. Long
+// enough to cover the first paint and the first input, short enough that a
+// normal session confirms it long before anyone reboots on purpose.
+static constexpr unsigned long FIRMWARE_CONFIRM_UPTIME_MS = 15000;
+
+// Called from the main loop once it has run FIRMWARE_CONFIRM_UPTIME_MS, and on
+// every deliberate sleep or restart, since an image that got that far works.
+static void confirmRunningFirmware(const char* why) {
+  if (firmwareConfirmed || !setupCompleted) return;
+  firmwareConfirmed = true;
+#if !defined(SIMULATOR)
+  ota_boot::confirmRunningImage(why);
+#else
+  (void)why;
+#endif
+}
+
 // Screens that block auto-sleep can hold one static image for as long as they
 // run. Once input stops, power the panel down as sleep does; the next paint wakes it.
 // The EEGO A4 does this on every screen, as its stock firmware does: its panel
@@ -280,6 +319,7 @@ static void silentRestartTo(const uint32_t target, const char* targetName) {
   // here now: left on the callers it would reach none of them.
   if (finishWifiSessionWithoutRestart()) return;
 #endif
+  confirmRunningFirmware("restart");
   armSilentReboot(target);
   LOG_DBG("MAIN", "Silent restart (target=%s)", targetName);
   // E-ink retains the previous frame until the target's first paint lands
@@ -306,6 +346,7 @@ void silentRestartToJoinNetwork() {
   // this runs on the way *in*, unlike the exit-time silentRestart()).
   if (BoardConfig::hasTouch()) return;
 #endif
+  confirmRunningFirmware("restart");
   armSilentReboot(SILENT_REBOOT_TARGET_JOIN_NETWORK);
   LOG_DBG("MAIN", "Silent restart (target=join-network)");
   GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
@@ -315,6 +356,7 @@ void silentRestartToJoinNetwork() {
 
 void restartToHomeAfterStorageHandoff() {
   if (deepSleepInProgress) return;  // sleeping supersedes the storage handoff reboot
+  confirmRunningFirmware("restart");
   armSilentReboot(SILENT_REBOOT_TARGET_HOME);
   LOG_DBG("MAIN", "Restart after storage handoff (target=home)");
   GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
@@ -325,6 +367,7 @@ void restartToHomeAfterStorageHandoff() {
 
 void restartToAppAfterStorageHandoff() {
   if (deepSleepInProgress) return;  // sleeping supersedes the storage handoff reboot
+  confirmRunningFirmware("restart");
   armSilentReboot(SILENT_REBOOT_TARGET_APP);
   LOG_DBG("MAIN", "Restart after storage handoff (target=app)");
   GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
@@ -777,6 +820,10 @@ void enterDeepSleep(bool fromTimeout = false, bool unattended = false) {
   // Sleep may end in a power-off (battery death, latch); persist the clock
   // floor now so a later cold boot resumes from it.
   trustedtime::note();
+
+  // A new image that got far enough to sleep on purpose works; confirm it so
+  // the wake is not mistaken for a crash and rolled back.
+  confirmRunningFirmware("sleep");
 
   // Stop Bluetooth before plugin delivery can start WiFi; a timeout defers delivery.
   deepSleepInProgress = true;
@@ -1418,6 +1465,11 @@ void setup() {
 
   mappedInputManager.beginPowerInput(!isSilentReboot || suppressRestartPower, mappedInputManager.isPowerHeld());
   allowSleepAt = millis() + (isSilentReboot ? 0 : 2000);
+
+#if !defined(SIMULATOR)
+  ota_boot::lastUpdateRolledBack();
+#endif
+  setupCompleted = true;
 }
 
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
@@ -1495,6 +1547,8 @@ void loop() {
   static unsigned long maxLoopDuration = 0;
   const unsigned long loopStartTime = millis();
   static unsigned long lastMemPrint = 0;
+
+  if (!firmwareConfirmed && loopStartTime >= FIRMWARE_CONFIRM_UPTIME_MS) confirmRunningFirmware("uptime");
 
   gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
   mappedInputManager.update();

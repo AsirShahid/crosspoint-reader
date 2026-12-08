@@ -283,6 +283,11 @@ Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, boo
     return Result::NO_PARTITION;
   }
 
+  // The image doing the flashing works well enough to flash; confirm it before
+  // `dest` (the previous image, its only rollback target) is erased. Otherwise
+  // a bad new image would roll back to one that was itself never confirmed.
+  ota_boot::confirmRunningImage("sd-flash");
+
   // When the caller already ran validateImageFile() against this same partition
   // size (e.g. SdFirmwareUpdateActivity validates before the confirmation
   // prompt), skip the redundant integrity scan. We still keep the partition
