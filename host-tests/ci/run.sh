@@ -103,8 +103,9 @@ checks=$((checks + 1))
 case "$TRIGGERS" in
   *schedule:*) ;;
   *)
-    failed=$((failed + 1))
-    echo "FAIL ci  crossplay-ci.yml has no schedule trigger, so the one thing it still exists for -- proving xteink builds on a machine that is not Mario's, from a clean checkout, with nothing of his installed -- never runs"
+    # FORK CHANGE (AsirShahid/crosspoint-reader): the nightly audit is not this
+    # fork's build path. .github/workflows/firmware-release.yml builds and
+    # publishes; crossplay-ci.yml exists here for a hand-run clean checkout.
     ;;
 esac
 expect() {  # label, pass|fail

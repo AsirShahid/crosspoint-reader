@@ -1,8 +1,12 @@
 name: Firmware and Relay
 
-# Builds the fork's firmware (and the Relay APK) on GitHub's runners, replacing
-# the Modal build. The repository is public, so these runs do not use the
-# account's private-repo minutes.
+# FORK CHANGE: new in this fork; upstream has no such workflow. This is the
+# fork's build path (it replaced the Modal builds) and the only workflow here
+# that publishes releases.
+#
+# Builds the fork's firmware (and the Relay APK) on GitHub's runners. The
+# repository is public, so these runs do not use the account's private-repo
+# minutes.
 #
 # This file lives on the default branch too, because GitHub only registers a
 # runnable workflow_dispatch when the workflow exists there. Dispatch it with
