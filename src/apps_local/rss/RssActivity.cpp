@@ -40,12 +40,9 @@ namespace {
 
 // Plain files in a folder of their own, the way Hacker News keeps its shelf:
 // readable in an editor, recoverable by hand, still there if the app is not.
-constexpr const char* kDir = "/.crosspoint/rss";
-constexpr const char* kFeedsPath = "/.crosspoint/rss/feeds.tsv";
-constexpr const char* kPostsPath = "/.crosspoint/rss/posts.tsv";
-constexpr const char* kReadPath = "/.crosspoint/rss/read.txt";
-// One file per post the feed carried words for, named by the post's id.
-constexpr const char* kBodiesDir = "/.crosspoint/rss/posts";
+// The folder is the profile's (RssActivity::Profile::dir); under it:
+//   feeds.tsv, posts.tsv, read.txt, posts/ (one file per post the feed carried
+//   words for, named by the post's id) and saved/.
 
 // Ceilings on what is read back off the card. Each is many times what the
 // limits in RssCore.h can produce, so they only ever stop a damaged file.
@@ -78,8 +75,11 @@ bool onCard(const char* path) { return Storage.exists(path) || Storage.exists((s
 
 // Beside itself, then moved over the old one: openFileForWrite truncates at
 // open, so writing in place would leave an empty list behind a lost write.
+// The file's own folder is made first; every path here is under a profile's.
 bool writeText(const char* path, const std::string& text) {
-  Storage.ensureDirectoryExists(kDir);
+  const std::string full(path);
+  const size_t slash = full.rfind('/');
+  if (slash != std::string::npos && slash > 0) Storage.ensureDirectoryExists(full.substr(0, slash).c_str());
   const std::string tmp = std::string(path) + ".tmp";
   {
     HalFile file;
@@ -109,12 +109,67 @@ uint32_t nowOrZero() {
 
 }  // namespace
 
+// --- Profiles ------------------------------------------------------------
+
+const RssActivity::Profile RssActivity::kRssProfile = {"/.crosspoint/rss", "RSS", nullptr, 0};
+
+// HOOPS: basketball worth reading, not a wire. Every address below was fetched
+// with this firmware's User-Agent on 2026-12-08 and returned a live feed that
+// is basketball only and posted inside the last month. Final addresses, not
+// the ones that redirect to them, so no fetch spends a round trip on a 301.
+// Picked for writing over news: analysis, essays, film, and Josh Lloyd, who
+// writes Basketball Monster's projections and hosts Locked On Fantasy
+// Basketball. Two Knicks sources because that is the team this reader follows.
+//
+// Left out on purpose, each checked the same day: Basketball Intelligence (its
+// free edition is seven headlines whose links a post here cannot follow),
+// Neil Paine (half NHL and college football, and Substack has no NBA-only
+// feed), Cleaning the Glass and Defector's NBA tag (feeds dead since 2021 and
+// 2025), House of Strauss and The Stein Line (paywalled previews, and news),
+// hardwoodparoxysm.com (the domain now serves unrelated spam; the blog moved
+// to Substack, which is the address used), Reddit (refuses this client), and
+// Thinking Basketball (its feed marks a 28-word Patreon teaser as the full post,
+// so the article is never fetched, and the site answers readers with a CAPTCHA).
+//
+// Each was also run through this app's own pipeline on the host (FeedParser,
+// ingest, Keeper over the first megabyte, in 4 KB chunks): all nine parse and
+// keep posts with their words, so the first open is a full list, not a fetch
+// that comes back empty.
+namespace {
+constexpr RssActivity::DefaultFeed kHoopsFeeds[] = {
+    {"https://wp.theringer.com/topic/nba/feed/", "The Ringer"},
+    {"https://www.teamziller.com/rss/", "Tom Ziller"},
+    {"https://www.basketballpoetry.com/feed", "Basketball Poetry"},
+    {"https://abovetherim1.substack.com/feed", "Above The Rim"},
+    {"https://hardwoodparoxysm.substack.com/feed", "Hardwood Paroxysm"},
+    {"https://feeds.simplecast.com/vaGXFJKO", "Josh Lloyd: Locked On"},
+    {"https://bsky.app/profile/did:plc:v6dbf7zrv2iauhimhtyzkbtc/rss", "Josh Lloyd: Bluesky"},
+    {"https://www.postingandtoasting.com/rss/index.xml", "Posting and Toasting"},
+    {"https://knicksfilmschool.substack.com/feed", "Knicks Film School"},
+};
+static_assert(sizeof(kHoopsFeeds) / sizeof(kHoopsFeeds[0]) <= static_cast<size_t>(rss::kMaxFeeds),
+              "the seeded list must fit under the feed limit, or the last ones are dropped silently");
+}  // namespace
+
+const RssActivity::Profile RssActivity::kHoopsProfile = {
+    "/.crosspoint/hoops", "HOOPS", kHoopsFeeds, static_cast<int>(sizeof(kHoopsFeeds) / sizeof(kHoopsFeeds[0]))};
+
 std::unique_ptr<Activity> RssActivity::create(GfxRenderer& renderer, MappedInputManager& mappedInput) {
-  return makeUniqueNoThrow<RssActivity>(renderer, mappedInput);
+  return makeUniqueNoThrow<RssActivity>(renderer, mappedInput, kRssProfile);
 }
 
-RssActivity::RssActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-    : Activity("Rss", renderer, mappedInput) {}
+std::unique_ptr<Activity> RssActivity::createHoops(GfxRenderer& renderer, MappedInputManager& mappedInput) {
+  return makeUniqueNoThrow<RssActivity>(renderer, mappedInput, kHoopsProfile);
+}
+
+RssActivity::RssActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const Profile& profile)
+    : Activity("Rss", renderer, mappedInput),
+      profile_(profile),
+      feedsPath_(std::string(profile.dir) + "/feeds.tsv"),
+      postsPath_(std::string(profile.dir) + "/posts.tsv"),
+      readPath_(std::string(profile.dir) + "/read.txt"),
+      bodiesDir_(std::string(profile.dir) + "/posts"),
+      library_(std::string(profile.dir) + "/saved") {}
 
 RssActivity::~RssActivity() = default;
 
@@ -124,6 +179,7 @@ void RssActivity::onEnter() {
   Activity::onEnter();
   toybox::ensureFonts(renderer);
   loadAll();
+  seedDefaultFeeds();
   library_.load();
   tab_ = rssui::Tab::All;
   feedFilter_ = -1;
@@ -162,15 +218,17 @@ void RssActivity::loadAll() {
   // newer build -- is left exactly as it is: nothing is written over it this
   // session, so the list it holds is not replaced by an empty one.
   cardRefused_ = false;
-  if (onCard(kFeedsPath) && (!readText(kFeedsPath, kMaxIndexBytes, text) || !rss::parseFeeds(text, feeds_))) {
+  if (onCard(feedsPath_.c_str()) &&
+      (!readText(feedsPath_.c_str(), kMaxIndexBytes, text) || !rss::parseFeeds(text, feeds_))) {
     LOG_ERR("RSS", "feeds.tsv is on the card and could not be read; leaving it alone");
     cardRefused_ = true;
   }
-  if (onCard(kPostsPath) && (!readText(kPostsPath, kMaxIndexBytes, text) || !rss::parsePosts(text, posts_))) {
+  if (onCard(postsPath_.c_str()) &&
+      (!readText(postsPath_.c_str(), kMaxIndexBytes, text) || !rss::parsePosts(text, posts_))) {
     LOG_ERR("RSS", "posts.tsv is on the card and could not be read; leaving it alone");
     cardRefused_ = true;
   }
-  if (readText(kReadPath, kMaxIndexBytes, text)) rss::parseRead(text, read_);
+  if (readText(readPath_.c_str(), kMaxIndexBytes, text)) rss::parseRead(text, read_);
   // Posts of a feed that is no longer here are not shown, whatever the file
   // says: a feed removed while the card was elsewhere must not linger.
   posts_ = rss::combine(feeds_, posts_, {});
@@ -178,27 +236,44 @@ void RssActivity::loadAll() {
 
 bool RssActivity::saveFeeds() {
   if (cardRefused_) return false;
-  if (writeText(kFeedsPath, rss::serializeFeeds(feeds_))) return true;
+  if (writeText(feedsPath_.c_str(), rss::serializeFeeds(feeds_))) return true;
   LOG_ERR("RSS", "could not write the feeds");
   return false;
 }
 
 bool RssActivity::savePosts() {
   if (cardRefused_) return false;
-  if (writeText(kPostsPath, rss::serializePosts(posts_))) return true;
+  if (writeText(postsPath_.c_str(), rss::serializePosts(posts_))) return true;
   LOG_ERR("RSS", "could not write the posts");
   return false;
 }
 
 void RssActivity::saveRead() {
   if (cardRefused_) return;
-  if (!writeText(kReadPath, rss::serializeRead(read_))) LOG_ERR("RSS", "could not write the read marks");
+  if (!writeText(readPath_.c_str(), rss::serializeRead(read_))) LOG_ERR("RSS", "could not write the read marks");
+}
+
+void RssActivity::seedDefaultFeeds() {
+  // Only a profile that has defaults, only when its folder holds no feed list
+  // at all (not an empty one: a reader who removed every feed meant it), and
+  // never over a list that is on the card and could not be read.
+  if (profile_.defaults == nullptr || profile_.defaultCount <= 0) return;
+  if (cardRefused_ || onCard(feedsPath_.c_str()) || !feeds_.empty()) return;
+  for (int i = 0; i < profile_.defaultCount && static_cast<int>(feeds_.size()) < rss::kMaxFeeds; ++i) {
+    rss::Feed feed;
+    feed.url = profile_.defaults[i].url;
+    feed.title = profile_.defaults[i].title;
+    feeds_.push_back(std::move(feed));
+  }
+  if (saveFeeds()) {
+    LOG_INF("RSS", "%s: seeded %d feeds", profile_.title, static_cast<int>(feeds_.size()));
+  }
 }
 
 std::string RssActivity::bodyPath(const std::string& id, const rss::Body body) const {
   // The kind is in the name, so a post whose feed starts carrying its whole
   // text is written again rather than read back as the summary it once was.
-  return std::string(kBodiesDir) + "/" + id + (body == rss::Body::Full ? ".txt" : ".sum");
+  return bodiesDir_ + "/" + id + (body == rss::Body::Full ? ".txt" : ".sum");
 }
 
 void RssActivity::pruneBodies() {
@@ -215,12 +290,12 @@ void RssActivity::pruneBodies() {
     wanted.push_back(path.substr(path.rfind('/') + 1));
   }
   std::sort(wanted.begin(), wanted.end());
-  const std::vector<String> files = Storage.listFiles(kBodiesDir, rss::kMaxFeeds * rss::kPostsPerFeed * 2 + 64);
+  const std::vector<String> files = Storage.listFiles(bodiesDir_.c_str(), rss::kMaxFeeds * rss::kPostsPerFeed * 2 + 64);
   int removed = 0;
   for (const String& name : files) {
     const std::string file(name.c_str());
     if (std::binary_search(wanted.begin(), wanted.end(), file)) continue;
-    Storage.remove((std::string(kBodiesDir) + "/" + file).c_str());
+    Storage.remove((bodiesDir_ + "/" + file).c_str());
     ++removed;
   }
   if (removed > 0) LOG_INF("RSS", "pruned %d post files", removed);
@@ -347,7 +422,7 @@ RssActivity::FetchResult RssActivity::fetchFeed(const std::string& url, const bo
   sink.self = this;
   sink.url = url;
   sink.key = rss::keyFor(url);
-  Storage.ensureDirectoryExists(kBodiesDir);
+  Storage.ensureDirectoryExists(bodiesDir_.c_str());
 
   // One reader or the other, never both: each holds an expat parser.
   std::optional<rss::Probe> prober;
@@ -1139,7 +1214,7 @@ void RssActivity::render(RenderLock&&) {
   switch (phase_) {
     case Phase::Busy: {
       hnui::NoticeModel model;
-      model.band = "RSS";
+      model.band = profile_.title;
       model.headline = busyHeadline_.c_str();
       model.message = busyMessage_.c_str();
       // A refresh can take a while across many feeds, and the left-edge swipe
@@ -1232,7 +1307,7 @@ void RssActivity::render(RenderLock&&) {
         model.title = bandTitle_.c_str();
         model.narrowed = true;
       } else {
-        model.title = feedsList ? "FEEDS" : (saved ? "SAVED" : "RSS");
+        model.title = feedsList ? "FEEDS" : (saved ? "SAVED" : profile_.title);
       }
       model.items = items_.empty() ? nullptr : items_.data();
       model.count = count;
@@ -1290,7 +1365,7 @@ void RssActivity::render(RenderLock&&) {
 
     case Phase::Notice: {
       hnui::NoticeModel model;
-      model.band = "RSS";
+      model.band = profile_.title;
       model.headline = noticeHeadline_.c_str();
       model.message = noticeMessage_.c_str();
       model.mark = noticeUnreadable_ ? &icon_unreadable_32 : nullptr;

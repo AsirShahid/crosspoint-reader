@@ -5,7 +5,7 @@ Upstream CrossPoint 2.1.0 plus two things on top:
 - **Bluetooth LE progress sync and book delivery** for the Xteink X4 Pro, with
   the CrossPoint Relay Android app in `companion/android`. See
   [docs/ble-sync.md](docs/ble-sync.md) and [docs/ble-book-transfer.md](docs/ble-book-transfer.md).
-- **CrossPlay's shelf**: 25 games and 11 apps, merged from
+- **CrossPlay's shelf**: 25 games and 12 apps, merged from
   [ma-r-s/crossplay](https://github.com/ma-r-s/crossplay) `xteink` at `57c9d6e`
   (2026-12-05). Their code lives in `src/apps_local/`, which is what keeps the
   next merge with either upstream small.
@@ -46,7 +46,7 @@ devices with an 800x480 panel, capacitive touch and two physical buttons
 (three on the Sticky; the design uses the two shared buttons), and
 [CrossPoint](https://crosspointreader.com/) already makes them good at reading.
 CrossPlay is firmware that keeps all of that and adds the other things a screen
-that holds still is good at: **25 games and 11 apps**,
+that holds still is good at: **25 games and 12 apps**,
 spaced-repetition flashcards, comics, a read-later queue, and two devices that
 play together with nothing to set up.
 
@@ -111,6 +111,7 @@ the import lands a real pack instead of failing on an unreachable host.
 | **RSS**         | The sites you read, newest first, as text. Feeds are added from a phone. |
 | **Weather**     | Today and the next six days for your city, read only when you open it.   |
 | **Reading Stats** | Minutes read a day, this week's total, your streak, and the books you finished this year. |
+| **Hoops**       | Basketball writing worth reading, newest first: The Ringer, Tom Ziller, Josh Lloyd and more, seeded and editable. |
 
 Don't want all of them? Tap GAMES or APPS at the top of the list on your device and
 untick what you don't play.

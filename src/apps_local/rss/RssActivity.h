@@ -45,11 +45,32 @@ class RssServer;
 
 class RssActivity final : public Activity {
  public:
+  // FORK: one engine, more than one shelf row. A profile is everything that
+  // tells one reading list from another: its own folder on the card (feeds,
+  // posts, read marks, saved shelf), the word in its band, and the feeds it
+  // starts with. RSS starts empty and is filled from a phone; Hoops starts
+  // with a curated basketball list, seeded once, the first time its folder has
+  // no feed list. After that the list is the reader's own: removing a seeded
+  // feed sticks, and nothing re-adds it.
+  struct DefaultFeed {
+    const char* url;
+    const char* title;
+  };
+  struct Profile {
+    const char* dir;    // "/.crosspoint/rss"; everything this list keeps is under it
+    const char* title;  // the band on the posts list: "RSS", "HOOPS"
+    const DefaultFeed* defaults;
+    int defaultCount;
+  };
+  static const Profile kRssProfile;
+  static const Profile kHoopsProfile;
+
   // Out of line, both of them, because the server is only declared here.
-  RssActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
+  RssActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const Profile& profile = kRssProfile);
   ~RssActivity() override;
 
   static std::unique_ptr<Activity> create(GfxRenderer& renderer, MappedInputManager& mappedInput);
+  static std::unique_ptr<Activity> createHoops(GfxRenderer& renderer, MappedInputManager& mappedInput);
 
   void onEnter() override;
   void loop() override;
@@ -149,11 +170,21 @@ class RssActivity final : public Activity {
   bool pointsAtThisReader(const std::string& url) const;
   std::string feedCountLine() const;
 
+  // A profile with defaults and no feed list on the card: write the defaults
+  // as the list. Once, because the list it writes is then on the card.
+  void seedDefaultFeeds();
+
   // --- State -----------------------------------------------------------
+  const Profile& profile_;
+  // The profile's files, made once from profile_.dir.
+  const std::string feedsPath_;
+  const std::string postsPath_;
+  const std::string readPath_;
+  const std::string bodiesDir_;
   std::vector<rss::Feed> feeds_;
   std::vector<rss::Post> posts_;
   rss::ReadSet read_;
-  hn::Library library_{"/.crosspoint/rss/saved"};
+  hn::Library library_;
 
   rssui::Tab tab_ = rssui::Tab::All;
   // The feed the posts list is narrowed to, or -1 for every feed.

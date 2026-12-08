@@ -101,6 +101,10 @@ constexpr shelf::Item kApps[] = {
     {"WEATHER", &icon_weather_32, &WeatherActivity::create},
     // Card #762. Appended, for the same reason RSS was.
     {"READING STATS", &icon_readingstats_32, &ReadingStatsActivity::create},
+    // Basketball writing worth reading: the RSS engine under its own folder,
+    // seeded with a curated list (RssActivity::kHoopsProfile). Appended, like
+    // RSS, so no row above it moves.
+    {"HOOPS", &icon_hoops_32, &RssActivity::createHoops},
 };
 
 // The two rows Home grows, in reading order. Titles are Title Case because
