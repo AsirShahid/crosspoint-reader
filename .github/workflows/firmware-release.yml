@@ -168,11 +168,18 @@ jobs:
         with:
           gradle-version: '8.14.3'
 
-      # The runner image already carries the Android SDK; setup-android@v3
-      # fails on current images looking for the retired 'tools' package.
+      # The runner image already carries the Android SDK under ANDROID_HOME;
+      # setup-android@v3 fails on current images (retired 'tools' package) and
+      # sdkmanager is not on PATH without it, so it is called by full path.
       - name: Android SDK packages
         run: |
-          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+          sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          sdkm=$(ls -d "$sdk_root"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -1)
+          test -n "$sdkm" || { echo "no sdkmanager under $sdk_root"; ls "$sdk_root"; exit 1; }
+          yes | "$sdkm" --licenses > /dev/null || true
+          "$sdkm" --install 'platforms;android-35' 'build-tools;35.0.0'
 
       # Signing key: repository secrets RELAY_KEYSTORE_B64 (base64 of the
       # release .jks) and RELAY_KEYSTORE_PASSWORD. Without them the APK is
