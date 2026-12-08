@@ -113,7 +113,8 @@ constexpr size_t EXTRA_ROWS_PER_SECTION = 6;
 // section at all. They sort below every CrossPoint row, action rows included;
 // see rebuildSettings() and LOCAL_SCOPE.md.
 bool isForkGeneralRow(const SettingInfo& setting) {
-  return setting.valuePtr == &CrossPointSettings::deviceReport || setting.valuePtr == &CrossPointSettings::devMode;
+  return setting.valuePtr == &CrossPointSettings::deviceReport || setting.valuePtr == &CrossPointSettings::devMode ||
+         setting.valuePtr == &CrossPointSettings::refreshAppsOnSleep;
 }
 }  // namespace
 

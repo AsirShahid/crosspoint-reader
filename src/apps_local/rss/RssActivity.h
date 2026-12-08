@@ -5,8 +5,9 @@
 // ---------------------------------------------------------------------------
 // The shape of it, and the decisions worth knowing.
 //
-// 1. Feeds are read when the app opens, over Wi-Fi, and at no other time.
-//    Nothing runs in the background and nothing runs asleep. What was read
+// 1. Feeds are read when the app opens, over Wi-Fi. FORK: and behind the
+//    sleep screen when Refresh Apps On Sleep is on and the list is six hours
+//    old (refreshOnSleep, SleepRefresh.h); never on a timer wake. What was read
 //    last time is on the card, so the list opens with no radio at all and the
 //    refresh only replaces it.
 //
@@ -72,6 +73,16 @@ class RssActivity final : public Activity {
   static std::unique_ptr<Activity> create(GfxRenderer& renderer, MappedInputManager& mappedInput);
   static std::unique_ptr<Activity> createHoops(GfxRenderer& renderer, MappedInputManager& mappedInput);
 
+  // FORK: Refresh Apps On Sleep (SleepRefreshCore.h). Whether this profile has
+  // feeds on the card and its last refresh is old enough. Reads two small files
+  // and touches no radio, so the sleep path can ask before joining anything.
+  static bool sleepRefreshDue(const Profile& profile);
+  // Every feed of `profile`, refreshed with no screen and no input: nothing is
+  // drawn (the sleep screen is on the glass and must stay), and the only way it
+  // stops early is `deadlineMs` (a millis() value). Returns the feeds read.
+  static int refreshOnSleep(GfxRenderer& renderer, MappedInputManager& mappedInput, const Profile& profile,
+                            uint32_t deadlineMs);
+
   void onEnter() override;
   void loop() override;
   void onExit() override;
@@ -106,7 +117,9 @@ class RssActivity final : public Activity {
   void saveRead();
   // Every feed, one after another, in this one loop pass, painting between
   // them. Back or STOP ends it after the feed in hand; what was read stands.
-  void refreshAll();
+  // Headless (refreshOnSleep), it paints nothing, reads no input and stops at
+  // the deadline instead. Returns the feeds read.
+  int refreshAll();
   struct FetchResult {
     bool ok = false;
     int status = 0;
@@ -173,6 +186,17 @@ class RssActivity final : public Activity {
   // A profile with defaults and no feed list on the card: write the defaults
   // as the list. Once, because the list it writes is then on the card.
   void seedDefaultFeeds();
+
+  // When this profile last read at least one feed, Unix seconds (0 = never or
+  // no trusted clock then), in <dir>/refreshed.txt. Written by every refresh,
+  // opened or asleep, so opening the app resets the sleep-refresh interval.
+  static std::string stampPath(const Profile& profile);
+  static uint32_t readStamp(const Profile& profile);
+  void writeStamp();
+
+  // Set only by refreshOnSleep, on an instance that is never entered.
+  bool headless_ = false;
+  uint32_t deadlineMs_ = 0;
 
   // --- State -----------------------------------------------------------
   const Profile& profile_;

@@ -22,11 +22,14 @@ Celsius or Fahrenheit, and UPDATE NOW.
 
 ## The decisions
 
-- **Fetched when the app opens, and on UPDATE NOW. Never in the background,
-  never on a timer wake.** The forks that put weather on the sleep screen
-  (t0nyz0's lockscreens, touch-licorice-apps) woke the device to refresh it and
-  drained batteries. There is no sleep-screen weather in this version for the
-  same reason.
+- **Fetched when the app opens, and on UPDATE NOW. Never on a timer wake.**
+  The forks that put weather on the sleep screen (t0nyz0's lockscreens,
+  touch-licorice-apps) woke the device to refresh it and drained batteries.
+  There is no sleep-screen weather in this version for the same reason. FORK:
+  with **Settings > System > Refresh Apps On Sleep** on, the forecast is also
+  fetched once behind the sleep screen when the reader is put down, if the one
+  on the card is six hours old -- on a sleep the person started, never a wake
+  (`src/apps_local/SleepRefresh.h`).
 - **The last forecast and when it was read stay on the card**
   (`/.crosspoint/weather/forecast.txt`), so the screen opens on them with the
   radio off. Declining Wi-Fi leaves them up marked `OFFLINE`; a request that

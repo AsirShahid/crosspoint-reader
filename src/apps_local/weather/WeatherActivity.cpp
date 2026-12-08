@@ -17,6 +17,7 @@
 #include "../../activities/network/WifiSelectionActivity.h"
 #include "../ClockFloor.h"
 #include "../Shelf.h"
+#include "../SleepRefreshCore.h"
 #include "../rss/RssFetch.h"
 #include "../ui/ToyboxFonts.h"
 #include "../ui/ToyboxKeyboard.h"
@@ -140,6 +141,38 @@ weatherui::DayRow rowFor(const weather::Day& day, const weather::Units units) {
 
 std::unique_ptr<Activity> WeatherActivity::create(GfxRenderer& renderer, MappedInputManager& mappedInput) {
   return makeUniqueNoThrow<WeatherActivity>(renderer, mappedInput);
+}
+
+// --- Refresh Apps On Sleep -----------------------------------------------------
+//
+// Both run on an instance that is never entered, so nothing here draws: the
+// sleep screen is on the glass. They read and write the same two files the app
+// does (place.txt, forecast.txt), so the forecast the app opens on next is the
+// one fetched here, labelled with when it was read.
+
+bool WeatherActivity::sleepRefreshDue(GfxRenderer& renderer, MappedInputManager& mappedInput) {
+  auto self = makeUniqueNoThrow<WeatherActivity>(renderer, mappedInput);
+  if (!self) return false;
+  self->loadPlace();
+  if (!self->havePlace_) return false;  // no city chosen yet: nothing to ask for
+  self->loadCache();
+  const int64_t fetched = self->haveCache_ ? self->cache_.fetchedUtc : 0;
+  return sleeprefresh::due(static_cast<uint32_t>(nowOrZero()), fetched > 0 ? static_cast<uint32_t>(fetched) : 0u);
+}
+
+bool WeatherActivity::refreshOnSleep(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                                     const uint32_t deadlineMs) {
+  auto self = makeUniqueNoThrow<WeatherActivity>(renderer, mappedInput);
+  if (!self) return false;
+  self->headless_ = true;
+  self->deadlineMs_ = deadlineMs;
+  self->loadPlace();
+  if (!self->havePlace_) return false;
+  self->loadCache();
+  const int64_t before = self->haveCache_ ? self->cache_.fetchedUtc : -1;
+  self->fetchForecast();
+  return self->haveCache_ && self->cache_.fetchedUtc != before && self->status_ == Status::Current &&
+         self->interrupt_ == Interrupt::None;
 }
 
 // --- Lifecycle -----------------------------------------------------------------
@@ -301,6 +334,11 @@ bool WeatherActivity::fetchAnswer(const std::string& url, std::string& out) {
 }
 
 bool WeatherActivity::pollDuringRequest() {
+  // Asleep there is no input to pump and nobody to answer: only the deadline.
+  if (headless_) {
+    if (static_cast<int32_t>(millis() - deadlineMs_) >= 0) interrupt_ = Interrupt::Deadline;
+    return interrupt_ != Interrupt::None;
+  }
   // The request holds the loop, so nothing else is sampling input: this is the
   // one place this app pumps it, and only while a request is out (the
   // input-pump rule).
@@ -421,6 +459,8 @@ const char* WeatherActivity::interruptName(const Interrupt interrupt) {
       return "Home";
     case Interrupt::HomeKey:
       return "the Home key";
+    case Interrupt::Deadline:
+      return "the sleep-refresh deadline";
     case Interrupt::None:
       break;
   }

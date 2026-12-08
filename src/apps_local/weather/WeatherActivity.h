@@ -6,8 +6,10 @@
 // The decisions worth knowing (docs/apps/weather.md has the rest).
 //
 // 1. The forecast is read when the app opens, and when the menu's UPDATE NOW is
-//    tapped, over Wi-Fi, and at no other time: nothing in the background,
-//    no timer wake. The forks that refreshed on a timer drained batteries.
+//    tapped, over Wi-Fi. No timer wake: the forks that refreshed on a timer
+//    drained batteries. FORK: also behind the sleep screen of a sleep the
+//    person started, when Refresh Apps On Sleep is on and the forecast is six
+//    hours old (refreshOnSleep, SleepRefresh.h).
 //
 // 2. The last forecast and when it was read stay on the card, so the screen
 //    opens on it with no radio at all, and keeps it, labelled with its age,
@@ -42,6 +44,13 @@ class WeatherActivity final : public Activity {
       : Activity("Weather", renderer, mappedInput) {}
 
   static std::unique_ptr<Activity> create(GfxRenderer& renderer, MappedInputManager& mappedInput);
+
+  // FORK: Refresh Apps On Sleep (SleepRefreshCore.h). Whether a city is set and
+  // the forecast on the card is old enough. Card only, no radio.
+  static bool sleepRefreshDue(GfxRenderer& renderer, MappedInputManager& mappedInput);
+  // The forecast fetched and saved with no screen and no input, abandoned at
+  // `deadlineMs` (a millis() value). True when a new forecast was saved.
+  static bool refreshOnSleep(GfxRenderer& renderer, MappedInputManager& mappedInput, uint32_t deadlineMs);
 
   void onEnter() override;
   void loop() override;
@@ -113,8 +122,12 @@ class WeatherActivity final : public Activity {
   // only abandons; Home is a finished Home gesture, which then goes Home;
   // HomeKey is the Home key going down, whose gesture finishes in the main
   // loop.
-  enum class Interrupt : uint8_t { None, Back, Home, HomeKey };
+  // Deadline: refreshOnSleep's only way out; there is no input asleep.
+  enum class Interrupt : uint8_t { None, Back, Home, HomeKey, Deadline };
   Interrupt interrupt_ = Interrupt::None;
+  // Set only by refreshOnSleep, on an instance that is never entered.
+  bool headless_ = false;
+  uint32_t deadlineMs_ = 0;
   static const char* interruptName(Interrupt interrupt);
 
   weather::Place place_;

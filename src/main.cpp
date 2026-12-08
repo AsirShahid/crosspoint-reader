@@ -102,6 +102,7 @@ static constexpr uint64_t kTimerWakeMicros = static_cast<uint64_t>(CROSSPLAY_TIM
 #define CROSSPLAY_SLEEP_NORETURN [[noreturn]]
 #endif
 
+#include "apps_local/SleepRefresh.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/DeviceReport.h"
@@ -766,6 +767,23 @@ static void syncBookOnSleep(const bool allowNetwork) {
   syncEngine::syncOnSleep();
 }
 
+// FORK: Refresh Apps On Sleep (apps_local/SleepRefresh.h). HOOPS, RSS and
+// Weather fetch again behind the sleep screen, each at most every six hours,
+// so they open on fresh content instead of waiting on the radio. Same join as
+// Sync On Sleep (saved networks in range, never below 20% battery, given up
+// quietly), and asked AFTER it so a sleep that already joined pays nothing
+// more for the radio. Nothing due means no join at all.
+static void refreshAppsOnSleep(const bool allowNetwork) {
+  if (!SETTINGS.refreshAppsOnSleep) return;
+  if (!allowNetwork) {
+    LOG_INF("SLP", "Refresh Apps On Sleep skipped: network not allowed");
+    return;
+  }
+  if (!sleeprefresh::anyDue(renderer, mappedInputManager)) return;
+  if (!joinWifiForSleep(false)) return;
+  sleeprefresh::run(renderer, mappedInputManager);
+}
+
 #if FREEINK_DEVICE_PICCO
 // Charge strip along the bottom of the retained sleep screen.
 static void drawSleepChargeStrip(const bool charging, const uint16_t percent) {
@@ -889,6 +907,10 @@ void enterDeepSleep(bool fromTimeout = false, bool unattended = false) {
   }
 
   syncBookOnSleep(bluetoothStopped);
+
+  // Only on a sleep somebody asked for: an unattended one (Live's timer wake)
+  // has nobody who will open an app before the next attended sleep anyway.
+  if (!unattended) refreshAppsOnSleep(bluetoothStopped);
 
   // Tear down WiFi so the modem power domain isn't held alive across deep sleep.
   // Wake from deep sleep is effectively a chip reset, so no state needs to survive.

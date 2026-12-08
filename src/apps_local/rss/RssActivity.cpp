@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <optional>
 
@@ -22,6 +23,7 @@
 #include "../ClockFloor.h"
 #include "../Shelf.h"
 #include "../ShelfScreen.h"
+#include "../SleepRefreshCore.h"
 #include "../hackernews/HackerNewsCore.h"
 #include "../hackernews/HackerNewsRows.h"
 #include "../hackernews/HackerNewsScreens.h"
@@ -253,6 +255,47 @@ void RssActivity::saveRead() {
   if (!writeText(readPath_.c_str(), rss::serializeRead(read_))) LOG_ERR("RSS", "could not write the read marks");
 }
 
+std::string RssActivity::stampPath(const Profile& profile) { return std::string(profile.dir) + "/refreshed.txt"; }
+
+uint32_t RssActivity::readStamp(const Profile& profile) {
+  std::string text;
+  if (!readText(stampPath(profile).c_str(), 64, text)) return 0;
+  return static_cast<uint32_t>(std::strtoul(text.c_str(), nullptr, 10));
+}
+
+void RssActivity::writeStamp() {
+  if (cardRefused_) return;
+  if (!writeText(stampPath(profile_).c_str(), std::to_string(nowOrZero()) + "\n")) {
+    LOG_ERR("RSS", "could not write %s", stampPath(profile_).c_str());
+  }
+}
+
+bool RssActivity::sleepRefreshDue(const Profile& profile) {
+  // A list that was never written means the app was never opened (HOOPS seeds
+  // on its first open) or never given a feed (RSS): nothing to refresh, and no
+  // reason to join anything.
+  const std::string feeds = std::string(profile.dir) + "/feeds.tsv";
+  if (!onCard(feeds.c_str())) return false;
+  std::string text;
+  std::vector<rss::Feed> list;
+  if (!readText(feeds.c_str(), kMaxIndexBytes, text) || !rss::parseFeeds(text, list) || list.empty()) return false;
+  return sleeprefresh::due(nowOrZero(), readStamp(profile));
+}
+
+int RssActivity::refreshOnSleep(GfxRenderer& renderer, MappedInputManager& mappedInput, const Profile& profile,
+                                const uint32_t deadlineMs) {
+  // An instance that is never entered: no onEnter, no render, no input. Only
+  // the card and the radio, through the same fetch, parse, keep and write path
+  // an opened refresh uses, so the list it leaves is the one the app reads.
+  auto self = makeUniqueNoThrow<RssActivity>(renderer, mappedInput, profile);
+  if (!self) return 0;
+  self->headless_ = true;
+  self->deadlineMs_ = deadlineMs;
+  self->loadAll();
+  if (self->cardRefused_ || self->feeds_.empty()) return 0;
+  return self->refreshAll();
+}
+
 void RssActivity::seedDefaultFeeds() {
   // Only a profile that has defaults, only when its folder holds no feed list
   // at all (not an empty one: a reader who removed every feed meant it), and
@@ -478,6 +521,13 @@ RssActivity::FetchResult RssActivity::fetchFeed(const std::string& url, const bo
 }
 
 bool RssActivity::pollDuringFetch() {
+  // Asleep: no input to read and nobody to answer. The deadline is the only
+  // way out, and it counts as a stop by hand, so the feed in hand keeps the
+  // posts it had and is not marked failed.
+  if (headless_) {
+    if (static_cast<int32_t>(millis() - deadlineMs_) >= 0) stopRefresh_ = true;
+    return stopRefresh_;
+  }
   if (busyStoppable_) {
     pumpRefreshInput();
     return stopRefresh_;
@@ -514,7 +564,7 @@ void RssActivity::adopt(const std::vector<rss::Post>& fresh) {
   pruneBodies();
 }
 
-void RssActivity::refreshAll() {
+int RssActivity::refreshAll() {
   stopRefresh_ = false;
   const uint32_t now = nowOrZero();
   std::vector<rss::Post> fresh;
@@ -523,18 +573,26 @@ void RssActivity::refreshAll() {
   const int count = static_cast<int>(feeds_.size());
   int failed = 0;
   for (int i = 0; i < count && !stopRefresh_; ++i) {
-    {
-      RenderLock lock(*this);
-      phase_ = Phase::Busy;
-      busyHeadline_ = "REFRESHING";
-      char progress[32];
-      std::snprintf(progress, sizeof(progress), "%d of %d", i + 1, count);
-      busyMessage_ = feeds_[static_cast<size_t>(i)].title + "\n" + progress;
-      busyStoppable_ = true;
+    if (headless_) {
+      // Nothing is painted: the sleep screen is on the glass and stays there.
+      if (static_cast<int32_t>(millis() - deadlineMs_) >= 0) {
+        stopRefresh_ = true;
+        break;
+      }
+    } else {
+      {
+        RenderLock lock(*this);
+        phase_ = Phase::Busy;
+        busyHeadline_ = "REFRESHING";
+        char progress[32];
+        std::snprintf(progress, sizeof(progress), "%d of %d", i + 1, count);
+        busyMessage_ = feeds_[static_cast<size_t>(i)].title + "\n" + progress;
+        busyStoppable_ = true;
+      }
+      requestUpdateAndWait();
+      pumpRefreshInput();
+      if (stopRefresh_) break;
     }
-    requestUpdateAndWait();
-    pumpRefreshInput();
-    if (stopRefresh_) break;
 
     rss::Feed& feed = feeds_[static_cast<size_t>(i)];
     FetchResult result = fetchFeed(feed.url, false, nullptr);
@@ -556,13 +614,16 @@ void RssActivity::refreshAll() {
     for (rss::Post& post : result.posts) fresh.push_back(std::move(post));
   }
   busyStoppable_ = false;
-  LOG_INF("RSS", "refresh: %d of %d feeds read, %d failed%s", answered, count, failed, stopRefresh_ ? ", stopped" : "");
+  LOG_INF("RSS", "%s refresh%s: %d of %d feeds read, %d failed%s", profile_.title, headless_ ? " on sleep" : "",
+          answered, count, failed, stopRefresh_ ? ", stopped" : "");
   adopt(fresh);
+  if (answered > 0) writeStamp();
   stopRefresh_ = false;
   {
     RenderLock lock(*this);
     phase_ = Phase::List;
   }
+  return answered;
 }
 
 // --- Input ---------------------------------------------------------------

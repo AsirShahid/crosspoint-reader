@@ -23,9 +23,14 @@ tell a reader.
   either a site's address or a feed's, and removes feeds. The panel says what
   happened in a sentence: "Adding kottke.org...", "Added Kottke.", "No feed at
   that address."
-- **Refresh happens when the app opens**, over Wi-Fi, and at no other time.
-  Nothing runs in the background or asleep. Declining the Wi-Fi picker is not
-  leaving: the list read last time is on the card and opens as it was.
+- **Refresh happens when the app opens**, over Wi-Fi. FORK: and, with
+  **Settings > System > Refresh Apps On Sleep** on (the default), once more
+  behind the sleep screen when the reader is put down, at most every six hours
+  per list, on the same saved-network join Sync On Sleep uses and never below
+  20% battery (`src/apps_local/SleepRefresh.h`). No timer ever wakes the device
+  for it. Declining the Wi-Fi picker is not leaving: the list read last time is
+  on the card and opens as it was. HOOPS is this engine with its own folder
+  (`/.crosspoint/hoops`) and a seeded basketball list.
 - **Reading** is Hacker News's reader with no second view: the band carries the
   headline, the page and SAVE; the footer is two page arrows. A post the feed
   carried whole (`content:encoded`, Atom `<content>`) is read off the card. Any

@@ -415,6 +415,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t showHiddenFiles = 0;
   // Show each file's extension at the end of its row in the file browser (0 = hide, 1 = show)
   uint8_t showFileExtensions = 1;
+  // FORK: Refresh Apps On Sleep (apps_local/SleepRefresh.h). On by default:
+  // it never joins unless an app the reader has set up is due.
+  uint8_t refreshAppsOnSleep = 1;
   // Show the title and author read from inside each book rather than its
   // filename. Users can disable this to make index rebuilds skip EPUB parsing.
   uint8_t libraryUseMetadata = 1;
