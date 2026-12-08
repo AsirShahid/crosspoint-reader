@@ -1,8 +1,12 @@
 name: Firmware and Relay
 
-# Builds the fork's firmware (and the Relay APK) on GitHub's runners, replacing
-# the Modal build. The repository is public, so these runs do not use the
-# account's private-repo minutes.
+# FORK CHANGE: new in this fork; upstream has no such workflow. This is the
+# fork's build path (it replaced the Modal builds) and the only workflow here
+# that publishes releases.
+#
+# Builds the fork's firmware (and the Relay APK) on GitHub's runners. The
+# repository is public, so these runs do not use the account's private-repo
+# minutes.
 #
 # This file lives on the default branch too, because GitHub only registers a
 # runnable workflow_dispatch when the workflow exists there. Dispatch it with
@@ -122,6 +126,28 @@ jobs:
             | grep -m1 'CROSSPOINT-BOARD-V1:' || { echo "no board tag"; exit 1; }
           ls -l .pio/build/${{ inputs.env || 'x4pro-gh_release' }}/firmware.bin
 
+      # The app slot is the hard ceiling. An image past it cannot be OTA'd
+      # (esp_ota_begin refuses it) and must not be handed to a flasher, so a
+      # build that crosses it fails here rather than at a reader. 7.94MB is
+      # already the largest equal pair two OTA slots can have on this 16MB
+      # chip, so the number cannot be raised; warn from 90% so the wall is
+      # visible before it is hit.
+      - name: Image fits its slot
+        run: |
+          env_dir=".pio/build/${{ inputs.env || 'x4pro-gh_release' }}"
+          slot_hex=$(awk -F, '$1 ~ /^app0/ {gsub(/ /,"",$5); print $5}' partitions.csv)
+          slot=$((16#${slot_hex#0x}))
+          size=$(stat -c%s "$env_dir/firmware.bin")
+          pct=$((size * 100 / slot))
+          echo "app image $size B of a $slot B slot: ${pct}% used, $((slot - size)) B free"
+          if [ "$size" -gt "$slot" ]; then
+            echo "::error::image is $((size - slot)) B past the app slot and cannot be flashed or OTA'd"
+            exit 1
+          fi
+          if [ "$pct" -ge 90 ]; then
+            echo "::warning::image is at ${pct}% of its slot; the table cannot grow, so trim the image"
+          fi
+
       # The app-only image the OTA updater installs, under the exact name the
       # reader asks releases/latest for.
       - name: Name the OTA image
@@ -168,11 +194,18 @@ jobs:
         with:
           gradle-version: '8.14.3'
 
-      # The runner image already carries the Android SDK; setup-android@v3
-      # fails on current images looking for the retired 'tools' package.
+      # The runner image already carries the Android SDK under ANDROID_HOME;
+      # setup-android@v3 fails on current images (retired 'tools' package) and
+      # sdkmanager is not on PATH without it, so it is called by full path.
       - name: Android SDK packages
         run: |
-          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+          sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          sdkm=$(ls -d "$sdk_root"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -1)
+          test -n "$sdkm" || { echo "no sdkmanager under $sdk_root"; ls "$sdk_root"; exit 1; }
+          yes | "$sdkm" --licenses > /dev/null || true
+          "$sdkm" --install 'platforms;android-35' 'build-tools;35.0.0'
 
       # Signing key: repository secrets RELAY_KEYSTORE_B64 (base64 of the
       # release .jks) and RELAY_KEYSTORE_PASSWORD. Without them the APK is
