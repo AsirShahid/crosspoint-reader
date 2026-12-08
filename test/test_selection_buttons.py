@@ -117,7 +117,13 @@ popup_harness = r"""
 #include <cstddef>
 #include <functional>
 #include <vector>
-struct RenderLock { ~RenderLock() {} };
+struct RenderLock {
+  enum class Mode { Blocking, Try };
+  RenderLock() {}
+  explicit RenderLock(Mode) {}
+  ~RenderLock() {}
+  bool ownsLock() const { return true; }
+};
 struct Input { bool touch = false, back = false, confirm = false, outsideTap = false;
   bool hasTouch() const { return touch; }
 };
@@ -138,11 +144,13 @@ struct Popup {
 };
 struct ClipSelectionActivity {
   size_t wordCount = 0;  // extractWords() could not allocate its array.
+  bool touchDragSelecting = false;
   Popup actionPopup;
   Input mappedInput;
   int cancellations = 0;
   void requestUpdate() {}
   void cancel() { ++cancellations; }
+  void loopTouchDrag() {}
   void loopButtons() {
     actionPopup.handleButtons(false, false, mappedInput.confirm, mappedInput.back, [this] { requestUpdate(); });
   }

@@ -28,8 +28,15 @@ using Input = WordSelectionInput;
 namespace {
 
 constexpr int TOUCH_DRAG_MOVEMENT_PX = 4;
+// FORK CHANGE: the SDK fires a long-press while the finger is still within TOUCH_TAP_SLOP_PX (28, InputManager.h)
+// of where it landed; the X4 Pro's GT911 reports panel pixels, so that is 28 px here. A sweep from a long-press
+// counts as moving only past it. Below it, a resting finger drifting onto the next short word would select two
+// words for a one-word lookup.
+constexpr int LONG_PRESS_SWEEP_SLOP_PX = 32;
 constexpr unsigned long TOUCH_PAGE_ADVANCE_HOLD_MS = 1000;
 constexpr int TOUCH_PAGE_END_DWELL_SLOP_PX = 8;
+// FORK CHANGE: about 8 mm on the X4 Pro's 219 ppi panel, a fingertip. See selectionGeometry::handleHitArea.
+constexpr int HANDLE_HIT_MIN_PX = 72;
 constexpr ClippingResult::Action SELECTION_ACTIONS[] = {ClippingResult::Action::Lookup, ClippingResult::Action::Clip,
                                                         ClippingResult::Action::Bookmark};
 
@@ -117,7 +124,10 @@ void ClipSelectionActivity::onEnter() {
       return;
     }
     selected = rangeStart = hit;
-    ignoreInitialTouch = true;
+    // FORK CHANGE: the long-pressing finger is usually still down, and the reader hands its contact over live.
+    // Following it from here lets one hold sweep the passage instead of lift, find a handle, drag. A caller
+    // that suppressed the contact (the dictionary viewer) reads as an immediate lift: one word, as before.
+    beginTouchDrag(initialX, initialY, 0, 0, LONG_PRESS_SWEEP_SLOP_PX);
   }
   requestUpdate();
 }
@@ -444,6 +454,9 @@ void ClipSelectionActivity::confirmSelection(const ClippingResult::Action action
 }
 
 void ClipSelectionActivity::cancel() {
+  // FORK CHANGE: a contact still down belongs to this selection (the reader hands its long-press over live).
+  // End it here, or its lift lands on the page underneath as a tap and turns it.
+  mappedInput.swallowCurrentTouch();
   ActivityResult result;
   result.isCancelled = true;
   setResult(std::move(result));
@@ -484,30 +497,29 @@ void ClipSelectionActivity::loop() {
     loopButtons();
     return;
   }
+  if (touchDragSelecting) {
+    // FORK CHANGE: a drag follows the live contact, not an edge, so it skips frames while a repaint owns the
+    // lock instead of waiting on it. After a wait this frame's touch sample is a whole panel refresh old, and
+    // every frame drawn from it showed the finger where it had been one refresh earlier.
+    RenderLock lock(RenderLock::Mode::Try);
+    if (lock.ownsLock()) loopTouchDrag();
+    return;
+  }
 
   RenderLock lock;
   if (actionPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return;
 
   int touchX = 0;
   int touchY = 0;
-  if (ignoreInitialTouch) {
-    if (!mappedInput.isScreenTouchHeld(touchX, touchY)) ignoreInitialTouch = false;
-    return;
-  }
-  if (!touchDragSelecting && mappedInput.wasScreenTapped(touchX, touchY)) {
+  if (mappedInput.wasScreenTapped(touchX, touchY)) {
     if (rangeStart >= 0) {
       const int action = actionAt(touchX, touchY);
       if (action >= 0) {
         confirmSelection(SELECTION_ACTIONS[firstAction() + action]);
         return;
       }
-      const int first = std::min(rangeStart, selected);
-      const int last = std::max(rangeStart, selected);
-      const bool onStart = words[first].pageOffset == currentPageOffset &&
-                           selectionGeometry::contains(handleRect(first, true), touchX, touchY);
-      const bool onEnd = words[last].pageOffset == currentPageOffset &&
-                         selectionGeometry::contains(handleRect(last, false), touchX, touchY);
-      if (!onStart && !onEnd && !selectionContains(touchX, touchY)) cancel();
+      // A tap that reaches for either end keeps the selection; only a tap clear of it dismisses it.
+      if (endpointAt(touchX, touchY) < 0 && !selectionContains(touchX, touchY)) cancel();
     } else {
       const int hit = wordAt(touchX, touchY);
       if (hit < 0) {
@@ -519,76 +531,25 @@ void ClipSelectionActivity::loop() {
     }
     return;
   }
-  if (touchDragSelecting) {
-    if (mappedInput.isScreenTouchHeld(touchX, touchY)) {
-      const int deltaX = touchX - touchDragStartX;
-      const int deltaY = touchY - touchDragStartY;
-      touchDragHasMoved = touchDragHasMoved || deltaX >= TOUCH_DRAG_MOVEMENT_PX || deltaX <= -TOUCH_DRAG_MOVEMENT_PX ||
-                          deltaY >= TOUCH_DRAG_MOVEMENT_PX || deltaY <= -TOUCH_DRAG_MOVEMENT_PX;
-
-      const int hit = dragWordAt(touchX + dragOffsetX, touchY + dragOffsetY);
-      if (hit >= 0) {
-        selectIndex(hit);
-      }
-
-      // Hold at the bottom edge or on the final word to extend onto the next page.
-      const int nextPageStart = nextPageStartIndexForTouchDrag();
-      if (nextPageStart >= 0 && (isWithinCurrentPageEndDwellSlop(touchX, touchY) ||
-                                 isWithinCurrentPageEndDwellSlop(touchX + dragOffsetX, touchY + dragOffsetY))) {
-        const unsigned long now = millis();
-        if (touchDragPageEndIndex != nextPageStart) {
-          touchDragPageEndIndex = nextPageStart;
-          touchDragPageEndHeldSince = now;
-        } else if (now - touchDragPageEndHeldSince >= TOUCH_PAGE_ADVANCE_HOLD_MS) {
-          touchDragPageEndIndex = -1;
-          selectIndex(nextPageStart);
-          dragOffsetX = dragOffsetY = 0;
-        }
-      } else {
-        touchDragPageEndIndex = -1;
-      }
-      return;
-    }
-    touchDragSelecting = false;
-    touchDragHasMoved = false;
-    touchDragPageEndIndex = -1;
-    requestUpdate();
-    return;
-  } else if (mappedInput.wasScreenTouchPressed(touchX, touchY)) {
+  if (mappedInput.wasScreenTouchPressed(touchX, touchY)) {
     if (rangeStart >= 0) {
+      // The action buttons can sit inside an end's enlarged press area; a press on one is never a drag.
+      if (actionAt(touchX, touchY) >= 0) return;
+      const int endpoint = endpointAt(touchX, touchY);
+      if (endpoint < 0) return;
       const int first = std::min(rangeStart, selected);
       const int last = std::max(rangeStart, selected);
-      for (int endpoint = 0; endpoint < 2; ++endpoint) {
-        const int index = endpoint == 0 ? first : last;
-        if (words[index].pageOffset != currentPageOffset) continue;
-        const Rect handle = handleRect(index, endpoint == 0);
-        if (touchX < handle.x || touchX >= handle.x + handle.width || touchY < handle.y ||
-            touchY >= handle.y + handle.height)
-          continue;
-        selected = index;
-        rangeStart = endpoint == 0 ? last : first;
-        dragOffsetX = words[index].x + words[index].width / 2 - touchX;
-        dragOffsetY = words[index].y + textOffset() + words[index].height / 2 - touchY;
-        touchDragSelecting = true;
-        touchDragHasMoved = false;
-        touchDragStartX = touchX;
-        touchDragStartY = touchY;
-        touchDragPageEndIndex = -1;
-        return;
-      }
-      if (actionAt(touchX, touchY) >= 0) return;
+      const int index = endpoint == 0 ? first : last;
+      selected = index;
+      rangeStart = endpoint == 0 ? last : first;
+      beginTouchDrag(touchX, touchY, words[index].x + words[index].width / 2 - touchX,
+                     words[index].y + textOffset() + words[index].height / 2 - touchY, TOUCH_DRAG_MOVEMENT_PX);
       return;
     }
     const int hit = wordAt(touchX, touchY);
     if (hit >= 0) {
       selected = rangeStart = hit;
-      dragOffsetX = 0;
-      dragOffsetY = 0;
-      touchDragSelecting = true;
-      touchDragHasMoved = false;
-      touchDragStartX = touchX;
-      touchDragStartY = touchY;
-      touchDragPageEndIndex = -1;
+      beginTouchDrag(touchX, touchY, 0, 0, TOUCH_DRAG_MOVEMENT_PX);
       requestUpdate();
     }
     return;
@@ -611,6 +572,61 @@ void ClipSelectionActivity::loop() {
   }
 
   handleButtons(buttons);
+}
+
+void ClipSelectionActivity::beginTouchDrag(const int x, const int y, const int offsetX, const int offsetY,
+                                           const int slopPx) {
+  dragOffsetX = offsetX;
+  dragOffsetY = offsetY;
+  touchDragSelecting = true;
+  touchDragHasMoved = false;
+  touchDragSlopPx = slopPx;
+  touchDragStartX = x;
+  touchDragStartY = y;
+  touchDragPageEndIndex = -1;
+}
+
+void ClipSelectionActivity::loopTouchDrag() {
+  int touchX = 0;
+  int touchY = 0;
+  if (mappedInput.isScreenTouchHeld(touchX, touchY)) {
+    const int deltaX = touchX - touchDragStartX;
+    const int deltaY = touchY - touchDragStartY;
+    touchDragHasMoved = touchDragHasMoved || deltaX >= touchDragSlopPx || deltaX <= -touchDragSlopPx ||
+                        deltaY >= touchDragSlopPx || deltaY <= -touchDragSlopPx;
+    // Until the finger has really moved, the pressed word or grabbed end stands.
+    if (!touchDragHasMoved) return;
+
+    const int hit = dragWordAt(touchX + dragOffsetX, touchY + dragOffsetY);
+    if (hit >= 0) {
+      selectIndex(hit);
+    }
+
+    // Hold at the bottom edge or on the final word to extend onto the next page.
+    const int nextPageStart = nextPageStartIndexForTouchDrag();
+    if (nextPageStart >= 0 && (isWithinCurrentPageEndDwellSlop(touchX, touchY) ||
+                               isWithinCurrentPageEndDwellSlop(touchX + dragOffsetX, touchY + dragOffsetY))) {
+      const unsigned long now = millis();
+      if (touchDragPageEndIndex != nextPageStart) {
+        touchDragPageEndIndex = nextPageStart;
+        touchDragPageEndHeldSince = now;
+      } else if (now - touchDragPageEndHeldSince >= TOUCH_PAGE_ADVANCE_HOLD_MS) {
+        touchDragPageEndIndex = -1;
+        selectIndex(nextPageStart);
+        dragOffsetX = dragOffsetY = 0;
+      }
+    } else {
+      touchDragPageEndIndex = -1;
+    }
+    return;
+  }
+  touchDragSelecting = false;
+  touchDragHasMoved = false;
+  touchDragPageEndIndex = -1;
+  // FORK CHANGE: bring the action bar back only if a mid-drag frame took it off. A hold released where it
+  // started is already on the panel with it, and repainting that costs a full refresh for nothing. A moved
+  // selection whose frame is still pending is drawn with the bar anyway, now that the drag is over.
+  if (actionsHiddenOnScreen) requestUpdate();
 }
 
 bool ClipSelectionActivity::handleButtons(const uint8_t buttons) {
@@ -655,6 +671,25 @@ Rect ClipSelectionActivity::handleRect(const int index, const bool start) const 
   const int edge = left ? word.x : word.x + word.width;
   return Rect{std::clamp(edge - (left ? size : 0), safe.x, safe.x + safe.width - size),
               std::clamp(word.y + textOffset() + word.height, safe.y, safe.y + safe.height - size), size, size};
+}
+
+Rect ClipSelectionActivity::handleHitRect(const int index, const bool start) const {
+  const WordBox& word = words[index];
+  return selectionGeometry::handleHitArea(
+      handleRect(index, start), Rect{word.x, word.y + textOffset(), word.width, word.height}, HANDLE_HIT_MIN_PX);
+}
+
+int ClipSelectionActivity::endpointAt(const int x, const int y) const {
+  if (rangeStart < 0) return -1;
+  const int first = std::min(rangeStart, selected);
+  const int last = std::max(rangeStart, selected);
+  // An end on another page of the window has no handle on this one; an empty Rect matches no press.
+  const Rect none;
+  const bool startShown = words[first].pageOffset == currentPageOffset;
+  const bool endShown = words[last].pageOffset == currentPageOffset;
+  return selectionGeometry::nearerHandle(
+      startShown ? handleHitRect(first, true) : none, startShown ? handleRect(first, true) : none,
+      endShown ? handleHitRect(last, false) : none, endShown ? handleRect(last, false) : none, x, y);
 }
 
 int ClipSelectionActivity::selectionTop() const {
@@ -829,7 +864,7 @@ void ClipSelectionActivity::drawSelection() const {
       GUI.drawSelectionHandle(renderer, handleRect(first, true), !words[first].isRtl);
     if (words[last].pageOffset == currentPageOffset)
       GUI.drawSelectionHandle(renderer, handleRect(last, false), words[last].isRtl);
-    if (!touchDragSelecting) GUI.drawSelectionActions(renderer, actionRect(), actionCount(), firstAction());
+    if (actionsVisible()) GUI.drawSelectionActions(renderer, actionRect(), actionCount(), firstAction());
   } else {
     const WordBox& cursor = words[selected];
     renderer.drawRect(cursor.x + offsetX, cursor.y + offset, cursor.width, cursor.height, true);
@@ -859,6 +894,7 @@ void ClipSelectionActivity::render(RenderLock&&) {
   pageAt(currentPageOffset).render(renderer, fontId, marginLeft + offsetX, marginTop + offset);
   if (wordCount != 0) drawSelection();
   renderer.setClipRect(clip[0], clip[1], clip[2], clip[3]);
+  actionsHiddenOnScreen = wordCount != 0 && rangeStart >= 0 && mappedInput.hasTouch() && !actionsVisible();
 
   const auto labels = mappedInput.mapLabels(
       tr(STR_BACK), rangeStart < 0 ? tr(STR_SELECT) : (isLookup() ? tr(STR_LOOKUP) : tr(STR_DONE)), tr(STR_DIR_LEFT),

@@ -565,11 +565,11 @@ void EpubReaderActivity::openDictionaryWordSelect() {
   startClipSelection(-1, -1, ClipSelectionActivity::Mode::Lookup);
 }
 
-void EpubReaderActivity::startClipSelection(const int initialX, const int initialY,
+bool EpubReaderActivity::startClipSelection(const int initialX, const int initialY,
                                             const ClipSelectionActivity::Mode mode) {
   const auto restoreSelection = pendingLookupSelection;
   pendingLookupSelection = {};
-  if (!section || !epub || section->currentPage < 0 || section->currentPage >= section->pageCount) return;
+  if (!section || !epub || section->currentPage < 0 || section->currentPage >= section->pageCount) return false;
 
   const int pageNumber = section->currentPage;
   const uint16_t pageCount = section->pageCount;
@@ -590,7 +590,7 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
         showClippingMessage = true;
         clippingMessageTime = millis();
         requestUpdate();
-        return;
+        return false;
       }
     }
     pages.push_back(std::move(page));
@@ -598,13 +598,13 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
   if (pages.empty()) {
     LOG_ERR("CLIP", "Failed to load page %d for clipping selection", pageNumber);
     requestUpdate();
-    return;
+    return false;
   }
 
   if (buildViewportWidth == 0 || buildViewportHeight == 0) {
     LOG_ERR("CLIP", "Cannot anchor clipping before the reader viewport is initialized");
     requestUpdate();
-    return;
+    return false;
   }
   const uint32_t layoutSignature =
       readerRenderSpecSignature(SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight));
@@ -626,7 +626,7 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
   if (!activity) {
     LOG_ERR("CLIP", "Failed to allocate clipping selection activity");
     requestUpdate();
-    return;
+    return false;
   }
   startActivityForResult(std::move(activity), [this, spineIndex, pageNumber, pageCount, layoutSignature,
                                                bookTitle = std::move(bookTitle), author = std::move(author),
@@ -716,6 +716,7 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
     clippingMessageTime = millis();
     requestUpdate();
   });
+  return true;
 }
 
 void EpubReaderActivity::openFootnoteSelect(const bool reopenMenuOnCancel) {
@@ -894,10 +895,14 @@ void EpubReaderActivity::loop() {
 
   int selectionX = 0;
   int selectionY = 0;
-  if (!atEndOfBook && SETTINGS.touchReaderControls && mappedInput.wasScreenLongPress(selectionX, selectionY)) {
+  if (!atEndOfBook && SETTINGS.touchReaderControls &&
+      mappedInput.wasScreenLongPressKeepingContact(selectionX, selectionY)) {
     automaticPageTurnActive = false;
     pendingManualTurn = 0;
-    startClipSelection(selectionX, selectionY);
+    // FORK CHANGE: the selection screen takes the finger over, so the same hold sweeps the passage. When it
+    // does not open (a long-press on a saved highlight deletes it instead), end the contact here, or its lift
+    // arrives as a tap and turns the page.
+    if (!startClipSelection(selectionX, selectionY)) mappedInput.swallowCurrentTouch();
     return;
   }
 
@@ -1495,10 +1500,9 @@ bool EpubReaderActivity::launchKOReaderSync(const bool autoSync) {
   }
   LOG_DBG("KOSync", "Epub released (heap after: %u)", (unsigned)ESP.getFreeHeap());
 
-  activityManager.replaceActivity(std::make_unique<KOReaderSyncActivity>(renderer, mappedInput, savedEpubPath, localPos,
-                                                                         std::move(localKoPos),
-                                                                         std::move(localChapterName),
-                                                                         /*pluginEventsOnly=*/false, autoSync));
+  activityManager.replaceActivity(std::make_unique<KOReaderSyncActivity>(
+      renderer, mappedInput, savedEpubPath, localPos, std::move(localKoPos), std::move(localChapterName),
+      /*pluginEventsOnly=*/false, autoSync));
   return true;
 }
 

@@ -57,6 +57,9 @@ class Activity {
   virtual bool handleForcedRefresh() { return false; }
   virtual bool isHomeActivity() const { return false; }
   virtual bool handleHomeGesture() { return false; }
+  // FORK CHANGE: false keeps ActivityManager from opening the Control Center on a top-edge swipe. For screens
+  // whose own drags can start in that band and move down (text selection), where the swipe is theirs.
+  virtual bool allowsLightPanelGesture() const { return true; }
   virtual ScreenshotInfo getScreenshotInfo() const { return {}; }
 
   // ---- The play-surface reveal gate. See lib/GfxRenderer/RevealedInteractions.h.

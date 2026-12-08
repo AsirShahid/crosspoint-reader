@@ -68,4 +68,37 @@ inline int actionAt(const Rect actions, const int padding, const int x, const in
   }
   return -1;
 }
+
+// FORK CHANGE: the area that takes a press on a selection handle. A drawn handle is 24 px, about 3 mm on a
+// 219 ppi panel and a third of a fingertip, so presses that land beside it missed and, on release, read as a
+// tap outside the selection that dismissed it. The handle keeps its drawn size; only the area that accepts a
+// press grows, to a `minSize` square around the handle's centre joined to the end word it belongs to.
+inline Rect handleHitArea(const Rect handle, const Rect word, const int minSize) {
+  const int width = std::max(handle.width, minSize);
+  const int height = std::max(handle.height, minSize);
+  const int squareX = handle.x + handle.width / 2 - width / 2;
+  const int squareY = handle.y + handle.height / 2 - height / 2;
+  const int left = std::min(squareX, word.x);
+  const int top = std::min(squareY, word.y);
+  const int right = std::max(squareX + width, word.x + word.width);
+  const int bottom = std::max(squareY + height, word.y + word.height);
+  return Rect{left, top, right - left, bottom - top};
+}
+
+// FORK CHANGE: which end a press grabs: 0 for the start, 1 for the end, -1 for neither. The two areas overlap
+// on a one- or two-word selection; the handle whose centre is nearer the press wins there. An empty area (an
+// end on another page) never matches.
+inline int nearerHandle(const Rect startArea, const Rect startHandle, const Rect endArea, const Rect endHandle,
+                        const int x, const int y) {
+  const bool inStart = contains(startArea, x, y);
+  const bool inEnd = contains(endArea, x, y);
+  if (inStart != inEnd) return inStart ? 0 : 1;
+  if (!inStart) return -1;
+  const auto distance = [x, y](const Rect handle) {
+    const int dx = handle.x + handle.width / 2 - x;
+    const int dy = handle.y + handle.height / 2 - y;
+    return dx * dx + dy * dy;
+  };
+  return distance(startHandle) <= distance(endHandle) ? 0 : 1;
+}
 }  // namespace selectionGeometry

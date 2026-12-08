@@ -259,7 +259,7 @@ void ActivityManager::loop() {
     // gets it; the light rows inside it are what checks Frontlight.present().
     // Pushed, so it returns to whatever was underneath -- including mid-book.
     if (mappedInput.hasTouch() && currentActivity->name != "FrontlightPanel" &&
-        (statusBarTap || mappedInput.wasLightPanelGesture())) {
+        currentActivity->allowsLightPanelGesture() && (statusBarTap || mappedInput.wasLightPanelGesture())) {
       haptic_feedback::touchAction();
       pushActivity(std::make_unique<FrontlightPanelActivity>(renderer, mappedInput));
       return;

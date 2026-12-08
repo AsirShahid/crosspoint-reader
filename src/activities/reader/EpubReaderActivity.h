@@ -224,7 +224,9 @@ class EpubReaderActivity final : public ReaderActivity {
   // Selection to restore when returning from a dictionary lookup.
   ClipSelectionActivity::Selection pendingLookupSelection;
   ClipSelectionActivity::Selection lookupReturnSelection;
-  void startClipSelection(int initialX = -1, int initialY = -1,
+  // FORK CHANGE: true when the selection screen opened. A long-press caller hands its contact over live and
+  // swallows it on false, so the lift cannot turn the page.
+  bool startClipSelection(int initialX = -1, int initialY = -1,
                           ClipSelectionActivity::Mode mode = ClipSelectionActivity::Mode::Clip);
   int clippingAtPoint(const Page& page, int x, int y) const;
   void openClippings();

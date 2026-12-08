@@ -44,6 +44,9 @@ class ClipSelectionActivity final : public Activity {
   void render(RenderLock&&) override;
   bool isReaderActivity() const override { return true; }
   bool handleHomeGesture() override;
+  // FORK CHANGE: a selection drag that starts on the top lines and moves down is also a top-edge swipe, which
+  // would open the Control Center on release and leave the selection behind it.
+  bool allowsLightPanelGesture() const override { return false; }
 
  private:
   struct WordBox {
@@ -83,7 +86,12 @@ class ClipSelectionActivity final : public Activity {
   void confirmSelection(ClippingResult::Action action = ClippingResult::Action::Clip);
   void loopButtons();
   bool handleButtons(uint8_t buttons);
+  void loopTouchDrag();
+  void beginTouchDrag(int x, int y, int offsetX, int offsetY, int slopPx);
+  bool actionsVisible() const { return !touchDragSelecting || !touchDragHasMoved; }
   Rect handleRect(int index, bool start) const;
+  Rect handleHitRect(int index, bool start) const;
+  int endpointAt(int x, int y) const;
   Rect actionRect() const;
   int selectionTop() const;
   int selectionBottom() const;
@@ -118,10 +126,13 @@ class ClipSelectionActivity final : public Activity {
   uint8_t currentPageOffset = 0;
   uint16_t rowCount = 0;
   bool touchDragSelecting = false;
-  bool ignoreInitialTouch = false;
   int dragOffsetX = 0;
   int dragOffsetY = 0;
   bool touchDragHasMoved = false;
+  // How far the finger travels from the press before the drag counts as moving (see beginTouchDrag callers).
+  int touchDragSlopPx = 0;
+  // Set by render(): the frame on the panel was drawn mid-drag, without the action bar.
+  bool actionsHiddenOnScreen = false;
   int touchDragStartX = 0;
   int touchDragStartY = 0;
   int touchDragPageEndIndex = -1;
