@@ -32,9 +32,9 @@ account's private-repo minutes. Locally: `pio run -e x4pro-gh_release`.
 > **Installing over an older build.** This tree uses CrossPlay's partition table
 > for the 16MB chip: two 7.94MB app slots and no spiffs. A reader still on the
 > old table (any build up to `2.1.0-ble.13`) cannot take this image over Wi-Fi.
-> Flash `crosspoint-<version>-x4pro-full.bin` over USB once
-> (`esptool --chip esp32s3 write_flash 0x0 <file>`); Wi-Fi updates work again
-> from the next build on.
+> Flash `crosspoint-<version>-x4pro-full.bin` over USB once with
+> `esptool.py --chip esp32s3 write_flash 0x0 crosspoint-<version>-x4pro-full.bin`
+> and Wi-Fi updates work again from the next build on.
 
 Credit: CrossPoint is MIT. CrossPlay is Mario's fork, also MIT, and this
 repository keeps its commit history rather than re-implementing it; upstream's

@@ -1,5 +1,7 @@
 #include "BookSyncActivity.h"
 
+#include "DevMode.h"
+
 #include <Arduino.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
@@ -71,7 +73,9 @@ void BookSyncActivity::onExit() {
     bleSyncLink::close();
     bluetoothActive = false;
   }
-  if (WiFi.getMode() != WIFI_MODE_NULL) {
+  // Not if Developer Mode raised it: WiFi.disconnect() is unambiguous -- the
+  // radio is off for everyone, including a connection this screen did not make.
+  if (WiFi.getMode() != WIFI_MODE_NULL && !devmode::holdsRadio()) {
     WiFi.disconnect(false);
     delay(30);
   }

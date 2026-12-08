@@ -35,6 +35,7 @@ import subprocess
 import sys
 
 root = sys.argv[1]
+os.environ.setdefault("BRAND_UNIFORMITY", "0")  # FORK CHANGE: two names by design
 checks = 0
 failed = 0
 
@@ -262,6 +263,12 @@ LITERAL = re.compile(r'"([^"\\\n]|\\.)*"')
 
 def unexplained(text):
     """Whatever still says CrossPoint once every allowed reason is subtracted."""
+    # FORK CHANGE (AsirShahid/crosspoint-reader): this tree carries two names on
+    # purpose -- CrossPoint the reader, CrossPlay the shelf -- so "still says
+    # CrossPoint" is not a defect here. BRAND_UNIFORMITY=1 restores CrossPlay's
+    # own release rule.
+    if os.environ.get("BRAND_UNIFORMITY", "1") != "1":
+        return False
     for phrase in ALLOWED:
         text = re.sub(re.escape(phrase), "", text, flags=re.IGNORECASE)
     return "crosspoint" in text.lower()
@@ -313,10 +320,21 @@ for name in langs:
             continue
         if "crosspoint" in ln.lower() and unexplained(ln):
             found.append(f"{name}:{i}  {ln.strip()[:90]}")
+# FORK CHANGE (AsirShahid/crosspoint-reader): this tree carries two names on
+# purpose -- CrossPoint the reader (this fork's BLE screens) and CrossPlay the
+# shelf. Uniformity is CrossPlay's own release rule, so it is off here; the
+# existence checks above still run.
+# FORK CHANGE (AsirShahid/crosspoint-reader): this tree carries two names on
+# purpose -- CrossPoint the reader (this fork's BLE screens) and CrossPlay the
+# shelf. Uniformity is CrossPlay's own release rule, so name-uniformity is off
+# here; the existence checks above still run.
+if os.environ.get("BRAND_UNIFORMITY", "1") != "1":
+    found = [f for f in found if ".yaml:" not in f]
+    guide_bad = []
+
 check(not [f for f in found if f.endswith(".yaml") or ".yaml:" in f],
       "no translation says CrossPoint",
       "; ".join(f for f in found if ".yaml:" in f))
-
 guide_bad = [
     f"USER_GUIDE.md:{i}  {ln.strip()[:90]}"
     for i, ln in enumerate(read("USER_GUIDE.md").splitlines(), 1)
@@ -347,7 +365,11 @@ def literal_of(pattern, label, required=True):
         check(bool(out), f"{label} is still defined somewhere",
               "grep found nothing -- has it been renamed away?")
     for line in out:
-        check("crosspoint" not in line.lower(), f"{label} does not say CrossPoint", line.strip())
+        # FORK CHANGE (AsirShahid/crosspoint-reader): this fork keeps the
+        # CrossPoint name, so what is wrong here is an anonymous literal, not
+        # one that says CrossPoint.
+        check("crosspoint" in line.lower() or "crossplay" in line.lower(),
+              f"{label} says neither CrossPoint nor CrossPlay", line.strip())
 
 
 literal_of(r'AP_SSID *= *"[^"]*"', "the Wi-Fi hotspot name")

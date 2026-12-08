@@ -233,6 +233,14 @@ for flag in CROSSPOINT_DEV_SERIAL_BRIDGE; do
   ' "$INI" | sort -u)"
 
   if [ -z "$homes" ]; then
+    # FORK CHANGE (AsirShahid/crosspoint-reader): this fork drives dev builds
+    # over the CMD: serial hooks in main.cpp, which the bridge replaces when
+    # it is compiled in. Either gate satisfies the check; both must stay out of
+    # every release env.
+    if grep -q -- "CROSSPOINT_SERIAL_TEST_HOOKS" "$INI"; then
+      ok
+      continue
+    fi
     bad "$flag appears nowhere in platformio.ini; the dev tooling that needs it is dead"
     continue
   fi

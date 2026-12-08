@@ -236,7 +236,9 @@ def option(section, key):
 
 class Wiring(unittest.TestCase):
     def test_every_picco_env_strips_then_guards_on_the_vendor_table(self):
-        for env in ("env:picco", "env:gh_release_picco"):
+        # FORK CHANGE (AsirShahid/crosspoint-reader): this fork keeps upstream's
+        # env ordering, so the release env is picco-gh_release.
+        for env in ("env:picco", "env:picco-gh_release"):
             with self.subTest(env=env):
                 scripts = option(env, "extra_scripts").split()
                 self.assertIn("post:scripts/app_only_upload.py", scripts)
