@@ -45,6 +45,16 @@ class HackerNewsActivity final : public Activity {
 
   static std::unique_ptr<Activity> create(GfxRenderer& renderer, MappedInputManager& mappedInput);
 
+  // Refresh Apps On Sleep (SleepRefresh.cpp). Due when a front page has been
+  // loaded on this card at least once (nothing to refresh for a reader who
+  // never opened the app) and the last sleep refresh is six hours old.
+  static bool sleepRefreshDue();
+  // On an instance that is never entered: fetches and keeps the front page,
+  // then reads its articles ahead, top story first, until deadlineMs (millis()).
+  // Nothing is painted and no input is read. Returns the articles read, or -1
+  // when the front page itself could not be fetched.
+  static int refreshOnSleep(GfxRenderer& renderer, MappedInputManager& mappedInput, uint32_t deadlineMs);
+
   void onEnter() override;
   void loop() override;
   void onExit() override;
@@ -78,6 +88,26 @@ class HackerNewsActivity final : public Activity {
   void request(Pending what, const char* busyMessage);
 
   bool fetchFrontPage();
+  // Reads a front page JSON (Algolia's shape) off the card into stories_.
+  // stories_ is only replaced when the file held at least one story.
+  bool parseFrontPage(const char* path);
+  // onEnter: the page kept by the last fetch, so the list opens on it offline.
+  void loadKeptFrontPage();
+  // After a fetch that parsed: the download becomes the kept page, and kept
+  // articles whose stories left it are removed.
+  void keepFrontPage();
+
+  // The extractor round trip for one link, shared by an article opened by hand
+  // and one read ahead on sleep. Fills `document` (title line, blank line,
+  // paragraphs) only on Ok. Headless, it gives up at deadlineMs_.
+  enum class Extract : uint8_t { Ok, Unreadable, Failed };
+  Extract extractArticle(const hn::Story& story, std::string& document);
+  // An article, or the gate's verdict on its page, into kFrontDir.
+  void keepArticle(const hn::Story& story, bool readable, const std::string& document);
+  // The selected story's kept article or verdict, shown with no radio. False
+  // when nothing is kept for it, so the caller fetches.
+  bool openKeptArticle();
+
   bool fetchArticle();
   bool fetchComments();
 
@@ -165,6 +195,10 @@ class HackerNewsActivity final : public Activity {
   // Whether the Back press that a release belongs to arrived while this
   // activity was on top. See loop(): the Wi-Fi picker cancels on the press.
   bool backPressSeen_ = false;
+  // Refresh Apps On Sleep: an instance that is never entered. extractArticle
+  // reads deadlineMs_ (a millis() value) only when this is set.
+  bool headless_ = false;
+  uint32_t deadlineMs_ = 0;
 
   // Whether the front page was asked for and did not arrive. Distinct from
   // "empty": never-fetched is an invitation and a failed fetch is an error, and

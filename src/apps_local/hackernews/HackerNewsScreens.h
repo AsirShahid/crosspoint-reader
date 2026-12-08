@@ -60,6 +60,10 @@ enum : fui::ActionId {
   // always means "read the comments", and a screen that has just said the
   // network is down must not offer to fetch a thread over it.
   ActionNoticeBack = 312,
+  // The band's UPDATE on a front page that is already showing one, kept from
+  // the card or fetched earlier. Its own action rather than ActionLoadFrontPage:
+  // that one is only ever drawn on an EMPTY list, and loop() relies on that.
+  ActionUpdateFrontPage = 313,
 };
 
 // --- The front page ------------------------------------------------------
@@ -91,6 +95,10 @@ struct ListModel {
   int count = 0;
   int selected = 0;
   int topIndex = 0;
+  // A worded control on the band's right edge: UPDATE on a front page that is
+  // showing. Drawn only when both are set, the rule emptyAction follows.
+  const char* trailingLabel = nullptr;
+  fui::ActionId trailingAction = fui::NO_ACTION;
 };
 
 void buildList(toybox::Screen& screen, const ListModel& model);

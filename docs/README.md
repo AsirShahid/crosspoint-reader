@@ -67,6 +67,10 @@ the disk (`build-cache.md`), the pixel budget an unwrapped string has in 32
 languages (`i18n-overflow.md`), and where Trivia's questions come from
 (`trivia-curation.md`).
 
+**The Bluetooth fork's two docs** sit at the root too: the progress relay,
+where a phone makes the reader's KOSync calls for it (`ble-sync.md`), and
+sending books to the reader over the same link (`ble-book-transfer.md`).
+
 **Two files, and only one of them is published.** `release-body.md` is what a
 tag publishes, and it is deliberately tiny: one line of links, then this
 release's `### What is new in <version>` block. Nothing else. It describes

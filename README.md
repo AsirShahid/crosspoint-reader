@@ -101,7 +101,7 @@ the import lands a real pack instead of failing on an unreachable host.
 |                 |                                                                          |
 | --------------- | ------------------------------------------------------------------------ |
 | **Study**       | Anki decks with the FSRS scheduler, offline.                             |
-| **Hacker News** | The front page in a reading serif, articles kept on the card.            |
+| **Hacker News** | The front page in a reading serif; top articles read ahead on sleep.     |
 | **xkcd**        | The archive, packed for the card and drawn one to one.                   |
 | **Instapaper**  | Your read-later queue, synced both ways: reading position and archiving. |
 | **Wallpapers**  | Pick an image on the card as the sleep screen, one tap to set it.        |
@@ -227,7 +227,7 @@ Most of the shelf never touches the network. Of the parts that do:
   upstream's infrastructure rather than this fork's, inherited so that flashing
   CrossPlay over CrossPoint does not orphan an existing sync. The address is a
   setting and can be pointed at any KOSync server.
-- **Connections, Wordle, xkcd, Hacker News, Trivia and Instapaper**
+- **Connections, Wordle, xkcd, Trivia and Instapaper**
   fetch what you ask them for, when you ask. Connections downloads the
   published puzzle archive in one go when you press the button for it, from a
   GitHub mirror rather than from the New York Times, and CrossPlay ships none
@@ -238,8 +238,11 @@ Most of the shelf never touches the network. Of the parts that do:
 - **Opening a Hacker News article sends its URL to a third party.** The story
   list comes from the public [Algolia API](https://hn.algolia.com/api), and
   opening an article proxies it through [r.jina.ai](https://r.jina.ai) to get
-  readable text back, so that service learns what you read. It is a choice, not
-  an accident, which is why it is written here.
+  readable text back, so that service learns what you read. With **Settings >
+  System > Refresh Apps On Sleep** on (the default), the links of the top
+  stories also go to it while the reader sleeps, read ahead whether or not you
+  open them, once a front page has been loaded by hand. It is a choice, not an
+  accident, which is why it is written here.
 - **Developer Mode is off** until you turn it on. While it is on the device
   will not deep-sleep, and the panel says so.
 

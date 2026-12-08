@@ -155,6 +155,44 @@ struct Story {
   bool mayBeReadable = false;
 };
 
+// --- The front page kept on the card ----------------------------------------
+//
+// The last front page and the article text behind its links live in kFrontDir,
+// so the app opens on the page it last had with no radio, and an article read
+// ahead opens with none either. Refresh Apps On Sleep (SleepRefresh.cpp) is what
+// reads them ahead; an article opened by hand is kept the same way, so opening
+// it twice fetches once. A folder of its own under the saved shelf's, so no
+// name here can meet a saved article's "<hash>.txt".
+inline constexpr const char* kFrontDir = "/.crosspoint/hn/front";
+inline constexpr const char* kFrontPageName = "page.json";
+inline constexpr const char* kFrontStampName = "refreshed.txt";
+
+// Articles read ahead per sleep refresh, at most. The extractor averages about
+// 8 s an article (Jina's published figure) and allows 20 a minute without a
+// key, so the shared 90 s budget holds roughly ten; one already kept is never
+// fetched again, so each sleep adds the stories that are new since the last.
+inline constexpr int kMaxReadAhead = 12;
+
+// The file a kept article lives in: "<id>.txt" holds the text, "<id>.no" is the
+// readability gate's verdict on a page with no article in it, kept so that a
+// reader offline is told "not readable here" rather than "no connection".
+std::string keptArticleName(uint32_t id, bool readable);
+
+// The story id a kept article's file name carries; 0 for any other name.
+uint32_t keptArticleId(std::string_view name);
+
+// Whether a file in kFrontDir is a kept article that no story on `stories`
+// points at any more. The page and the stamp are never stale, and neither is a
+// name that is not ours.
+bool keptFileStale(std::string_view name, const std::vector<Story>& stories);
+
+// Which of `stories` to read ahead, as indexes in front-page order: links the
+// free half of the gate passes (urlCanBeArticle), not already kept (`kept`
+// holds their ids, any order), at most `cap`. A text post is skipped: its words
+// are its thread, and threads are not read ahead.
+std::vector<size_t> readAheadPlan(const std::vector<Story>& stories, const std::vector<uint32_t>& kept,
+                                  int cap = kMaxReadAhead);
+
 struct Comment {
   std::string author;
   std::vector<std::string> paragraphs;

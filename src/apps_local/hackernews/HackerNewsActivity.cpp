@@ -8,13 +8,16 @@
 #include <WiFi.h>
 
 #include <cstdio>
+#include <ctime>
 
 #include "../../SilentRestart.h"
 #include "../../activities/network/WifiSelectionActivity.h"
 #include "../../components/UITheme.h"
 #include "../../network/HttpDownloader.h"
+#include "../ClockFloor.h"
 #include "../Shelf.h"
 #include "../ShelfScreen.h"
+#include "../SleepRefreshCore.h"
 #include "../ui/Toybox.h"
 #include "../ui/ToyboxFonts.h"
 #include "../ui/ToyboxIcons.h"
@@ -41,6 +44,47 @@ constexpr const char* kFrontPageTmp = "/hn_front.tmp";
 
 constexpr int kMaxStories = 30;
 
+// The two "not readable" sentences, one per half of the gate. Constants because
+// a kept verdict (hn::keptArticleName(id, false)) shows the second one offline,
+// and two copies of a sentence drift.
+constexpr const char* kLinkUnreadable =
+    "That link is a PDF, a video, or a page that only a browser can open. There is no article text to bring back. "
+    "The conversation is still here, and you can keep that for later.";
+constexpr const char* kPageUnreadable =
+    "That page came back with no article in it. Whatever is there needs a browser to see. The conversation is "
+    "still here, and you can keep that for later.";
+
+// A read ahead is not started with less than this left of the sleep budget: the
+// extractor's average is about 8 s, and a fetch cut off at the deadline is
+// thrown away, so starting one in the last seconds spends radio for nothing.
+constexpr uint32_t kMinReadAheadMs = 8000;
+
+std::string frontPath(const char* name) { return std::string(hn::kFrontDir) + "/" + name; }
+
+// 0 for a clock earlier than this firmware's build: sleeprefresh::due() reads
+// that as unknown, which counts as due. RssActivity's twin, for the same reason.
+uint32_t nowOrZero() {
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  return clockfloor::trusted(now) ? static_cast<uint32_t>(now) : 0u;
+}
+
+bool writeWholeFile(const std::string& path, const std::string& text) {
+  // Straight from the std::string: an article is up to 96KB, and an Arduino
+  // String copy of it would be a second one on the heap.
+  HalFile file;
+  if (!Storage.openFileForWrite("HN", path.c_str(), file)) return false;
+  const bool ok =
+      file.write(reinterpret_cast<const uint8_t*>(text.data()), text.size()) == static_cast<int>(text.size());
+  file.close();
+  return ok;
+}
+
+uint32_t readStamp() {
+  std::string text;
+  if (!Storage.readFileToString("HN", frontPath(hn::kFrontStampName), 64, text)) return 0;
+  return static_cast<uint32_t>(std::strtoul(text.c_str(), nullptr, 10));
+}
+
 }  // namespace
 
 std::unique_ptr<Activity> HackerNewsActivity::create(GfxRenderer& renderer, MappedInputManager& mappedInput) {
@@ -65,6 +109,9 @@ void HackerNewsActivity::onEnter() {
   library_.load();
   view_ = hn::ListView::FrontPage;
   phase_ = Phase::List;
+  // The card is not the radio: the page kept by the last fetch, or read ahead
+  // on the last sleep, so the list is the one you had rather than LOAD.
+  loadKeptFrontPage();
   requestUpdate();
 }
 
@@ -214,7 +261,13 @@ void HackerNewsActivity::loop() {
         break;
     }
     if (!ok && phase_ == Phase::Busy) {
-      if (what == Pending::FrontPage) {
+      if (what == Pending::FrontPage && !stories_.empty()) {
+        // UPDATE over a page that is still showing. The list's empty state is
+        // where a failed LOAD says so, and a list with rows never draws it, so
+        // this one says it in a notice whose button leads back to the same
+        // list, untouched: a failed update loses nothing.
+        showNotice(hn::kUnreachableHeadline, hn::kUnreachableMessage, false);
+      } else if (what == Pending::FrontPage) {
         // Back to the list, where both segments are, rather than to a
         // full-screen notice: the failure is drawn as the list's own empty
         // state, so the SAVED shelf stays one tap away instead of being behind
@@ -327,7 +380,8 @@ void HackerNewsActivity::loop() {
         openSavedArticle(event.value);
       } else {
         selected_ = event.value;
-        ensureConnected(Pending::Article, "OPENING");
+        // Kept on the card (read ahead on sleep, or opened before): no radio.
+        if (!openKeptArticle()) ensureConnected(Pending::Article, "OPENING");
       }
       break;
     case hnui::ActionPagePrev:
@@ -340,7 +394,7 @@ void HackerNewsActivity::loop() {
       // One action, and the model decides which way it points. Two would let
       // the label and the effect disagree.
       if (readingComments_) {
-        if (articleAvailable_) ensureConnected(Pending::Article, "OPENING");
+        if (articleAvailable_ && !openKeptArticle()) ensureConnected(Pending::Article, "OPENING");
       } else {
         ensureConnected(Pending::Comments, "FETCHING THE THREAD");
       }
@@ -375,9 +429,16 @@ void HackerNewsActivity::loop() {
       topIndex_ = 0;
       requestUpdate();
       break;
+    case hnui::ActionUpdateFrontPage:
+      // The band's UPDATE, drawn only over a front page with rows. Guarded the
+      // way LOAD is, for the same window: a stale tap must not fetch from the
+      // saved shelf.
+      if (view_ != hn::ListView::FrontPage || stories_.empty()) break;
+      ensureConnected(Pending::FrontPage, "FETCHING THE FRONT PAGE");
+      break;
     case hnui::ActionLoadFrontPage:
-      // The only control in the app that asks for the network by itself, and
-      // the only route to a front-page fetch.
+      // One of the two controls that ask for a front page by themselves: this
+      // one on an empty list, the band's UPDATE over a list with rows.
       //
       // Guarded rather than argued. This rect is only ever DRAWN on an empty
       // front page, and the failure landing in loop() relies on that: it puts
@@ -409,13 +470,36 @@ const hn::Story* HackerNewsActivity::currentStory() const {
 bool HackerNewsActivity::fetchFrontPage() {
   if (HttpDownloader::downloadToFile(kFrontPageUrl, kFrontPageTmp) != HttpDownloader::OK) {
     LOG_ERR("HN", "front page fetch failed");
+    Storage.remove(kFrontPageTmp);
     return false;
   }
-
-  HalFile file;
-  if (!Storage.openFileForRead("HN", kFrontPageTmp, file)) {
-    LOG_ERR("HN", "could not reopen the front page");
+  if (!parseFrontPage(kFrontPageTmp)) {
     Storage.remove(kFrontPageTmp);
+    return false;
+  }
+  keepFrontPage();
+
+  // The rows are assembled at paint time, because fitting a headline to its
+  // width needs a draw target and there is none here. Invalidated rather than
+  // built: the view has not changed, so nothing else would notice that the
+  // stories under it have.
+  view_ = hn::ListView::FrontPage;
+  rows_.invalidate();
+
+  LOG_INF("HN", "front page: %d stories", static_cast<int>(stories_.size()));
+  selected_ = 0;
+  topIndex_ = 0;
+  phase_ = Phase::List;
+  // Cleared only where a front page actually arrived. Returning false leaves
+  // loop() to set it again, so an empty answer still reads as a failure.
+  frontPageFailed_ = false;
+  return true;
+}
+
+bool HackerNewsActivity::parseFrontPage(const char* path) {
+  HalFile file;
+  if (!Storage.openFileForRead("HN", path, file)) {
+    LOG_ERR("HN", "could not open %s", path);
     return false;
   }
 
@@ -423,18 +507,19 @@ bool HackerNewsActivity::fetchFrontPage() {
   JsonDocument doc;
   const DeserializationError err = deserializeJson(doc, file);
   file.close();
-  Storage.remove(kFrontPageTmp);
   if (err) {
     LOG_ERR("HN", "front page parse error: %s", err.c_str());
     return false;
   }
 
-  stories_.clear();
+  // Into a list of its own and swapped in only when it holds a story: an empty
+  // or broken answer to UPDATE must not wipe the page that is showing.
+  std::vector<hn::Story> parsed;
   const JsonArrayConst hits = doc["hits"].as<JsonArrayConst>();
-  stories_.reserve(kMaxStories);
+  parsed.reserve(kMaxStories);
 
   for (JsonObjectConst hit : hits) {
-    if (static_cast<int>(stories_.size()) >= kMaxStories) break;
+    if (static_cast<int>(parsed.size()) >= kMaxStories) break;
     hn::Story story;
     // Folded here rather than at the row, because this is where somebody
     // else's text becomes ours: Algolia sends real curly quotes and em dashes
@@ -450,24 +535,128 @@ bool HackerNewsActivity::fetchFrontPage() {
     story.id = static_cast<uint32_t>(std::strtoul(hit["objectID"] | "0", nullptr, 10));
     // A story with no link is its own text, which is always readable here.
     story.mayBeReadable = story.url.empty() || hn::urlCanBeArticle(story.url);
-    stories_.push_back(std::move(story));
+    parsed.push_back(std::move(story));
   }
+  if (parsed.empty()) return false;
+  stories_ = std::move(parsed);
+  return true;
+}
 
-  // The rows are assembled at paint time, because fitting a headline to its
-  // width needs a draw target and there is none here. Invalidated rather than
-  // built: the view has not changed, so nothing else would notice that the
-  // stories under it have.
+void HackerNewsActivity::loadKeptFrontPage() {
+  const std::string path = frontPath(hn::kFrontPageName);
+  if (!Storage.exists(path.c_str())) return;
+  if (!parseFrontPage(path.c_str())) return;
   view_ = hn::ListView::FrontPage;
   rows_.invalidate();
-
-  LOG_INF("HN", "front page: %d stories", static_cast<int>(stories_.size()));
   selected_ = 0;
   topIndex_ = 0;
-  phase_ = Phase::List;
-  // Cleared only where a front page actually arrived. Returning false here
-  // leaves loop() to set it again, so an empty answer still reads as a failure.
-  frontPageFailed_ = stories_.empty();
-  return !stories_.empty();
+  frontPageFailed_ = false;
+  LOG_INF("HN", "kept front page: %d stories", static_cast<int>(stories_.size()));
+}
+
+void HackerNewsActivity::keepFrontPage() {
+  // The download itself becomes the kept page: no second write, and the parse
+  // that just succeeded on these bytes is the one onEnter will repeat.
+  if (!Storage.ensureDirectoryExists(hn::kFrontDir) ||
+      !Storage.replaceFile(kFrontPageTmp, frontPath(hn::kFrontPageName).c_str())) {
+    LOG_ERR("HN", "could not keep the front page");
+    Storage.remove(kFrontPageTmp);
+    return;
+  }
+  // Articles whose stories left the page. Listed rather than tracked, so one
+  // left by an interrupted read ahead goes too; the saved shelf is a different
+  // folder and is never touched here.
+  int removed = 0;
+  for (const String& name : Storage.listFiles(hn::kFrontDir, 4 * kMaxStories + 8)) {
+    if (!hn::keptFileStale(name.c_str(), stories_)) continue;
+    Storage.remove(frontPath(name.c_str()).c_str());
+    ++removed;
+  }
+  if (removed > 0) LOG_INF("HN", "pruned %d kept articles", removed);
+}
+
+HackerNewsActivity::Extract HackerNewsActivity::extractArticle(const hn::Story& story, std::string& document) {
+  std::string response;
+  std::string url = hn::kExtractorPrefix;
+  url += story.url;
+  bool overLimit = false;
+  bool late = false;
+  const bool headless = headless_;
+  const uint32_t deadline = deadlineMs_;
+  const bool ok = HttpDownloader::fetchUrl(url, [&](const uint8_t* data, const size_t len) {
+    // Asked as each chunk lands, so a slow page cannot carry a sleep refresh
+    // past its budget by more than one chunk's wait.
+    if (headless && static_cast<int32_t>(millis() - deadline) >= 0) {
+      late = true;
+      return false;
+    }
+    if (response.size() + len > hn::kMaxArticleBytes) {
+      overLimit = true;
+      return false;
+    }
+    response.append(reinterpret_cast<const char*>(data), len);
+    return true;
+  });
+  if (late || (!ok && !overLimit)) return Extract::Failed;
+
+  const hn::Extracted extracted = hn::splitExtractorResponse(response);
+
+  // The paid half of the gate, and the whole reason this app can promise an
+  // article rather than a blank page. Both interesting failures arrive as HTTP
+  // 200: a PDF extracts to an empty body, a JavaScript page to an error
+  // sentence. Only counting the prose separates them from a real post.
+  if (!hn::readsAsProse(extracted.body)) {
+    LOG_INF("HN", "gate rejected %s (%d prose chars)", story.url.c_str(), hn::proseChars(extracted.body));
+    return Extract::Unreadable;
+  }
+
+  document = extracted.title.empty() ? story.title : extracted.title;
+  document += "\n\n";
+  for (const std::string& paragraph : hn::paragraphsFromMarkdown(extracted.body)) {
+    document += paragraph;
+    document += "\n\n";
+  }
+  return Extract::Ok;
+}
+
+void HackerNewsActivity::keepArticle(const hn::Story& story, const bool readable, const std::string& document) {
+  if (story.id == 0 || !Storage.ensureDirectoryExists(hn::kFrontDir)) return;
+  if (!writeWholeFile(frontPath(hn::keptArticleName(story.id, readable).c_str()), readable ? document : "")) {
+    LOG_ERR("HN", "could not keep article %lu", static_cast<unsigned long>(story.id));
+  }
+}
+
+bool HackerNewsActivity::openKeptArticle() {
+  const hn::Story* story = currentStory();
+  if (story == nullptr || story->id == 0 || story->url.empty()) return false;
+
+  if (Storage.exists(frontPath(hn::keptArticleName(story->id, false).c_str()).c_str())) {
+    // The gate already turned this page away: say so now, offline or not,
+    // rather than spend the radio to be told the same thing.
+    readerUrl_ = story->url;
+    readingSaved_ = false;
+    articleAvailable_ = false;
+    showNotice("NOT READABLE HERE", kPageUnreadable, true);
+    requestUpdate();
+    return true;
+  }
+
+  std::string text;
+  if (!Storage.readFileToString("HN", frontPath(hn::keptArticleName(story->id, true).c_str()),
+                                hn::kMaxArticleBytes + 1024, text) ||
+      text.empty()) {
+    return false;
+  }
+  document_ = std::move(text);
+  readerUrl_ = story->url;
+  readingSaved_ = false;
+  articleAvailable_ = true;
+  // The title is the document's first line, written there by extractArticle.
+  const size_t newline = document_.find('\n');
+  const std::string title = newline == std::string::npos ? std::string() : document_.substr(0, newline);
+  showDocument(title.empty() ? story->title.c_str() : title.c_str(), false);
+  requestUpdate();
+  return true;
 }
 
 bool HackerNewsActivity::fetchArticle() {
@@ -491,54 +680,82 @@ bool HackerNewsActivity::fetchArticle() {
   // become an article however it is fetched, so it is not fetched: the reader
   // gets the answer at once instead of waiting to be told no.
   if (!hn::urlCanBeArticle(story->url)) {
-    showNotice("NOT READABLE HERE",
-               "That link is a PDF, a video, or a page that only a browser can open. There is no article text to bring "
-               "back. The conversation is still here, and you can keep that for later.",
-               true);
+    showNotice("NOT READABLE HERE", kLinkUnreadable, true);
     return true;
   }
 
-  std::string response;
-  std::string url = hn::kExtractorPrefix;
-  url += story->url;
-  bool overLimit = false;
-  const bool ok = HttpDownloader::fetchUrl(url, [&response, &overLimit](const uint8_t* data, const size_t len) {
-    if (response.size() + len > hn::kMaxArticleBytes) {
-      overLimit = true;
+  std::string document;
+  switch (extractArticle(*story, document)) {
+    case Extract::Failed:
+      LOG_ERR("HN", "article fetch failed");
       return false;
-    }
-    response.append(reinterpret_cast<const char*>(data), len);
-    return true;
-  });
-  if (!ok && !overLimit) {
-    LOG_ERR("HN", "article fetch failed");
-    return false;
+    case Extract::Unreadable:
+      keepArticle(*story, false, document);
+      showNotice("NOT READABLE HERE", kPageUnreadable, true);
+      return true;
+    case Extract::Ok:
+      break;
   }
 
-  const hn::Extracted extracted = hn::splitExtractorResponse(response);
-
-  // The paid half of the gate, and the whole reason this app can promise an
-  // article rather than a blank page. Both interesting failures arrive as HTTP
-  // 200: a PDF extracts to an empty body, a JavaScript page to an error
-  // sentence. Only counting the prose separates them from a real post.
-  if (!hn::readsAsProse(extracted.body)) {
-    LOG_INF("HN", "gate rejected %s (%d prose chars)", story->url.c_str(), hn::proseChars(extracted.body));
-    showNotice("NOT READABLE HERE",
-               "That page came back with no article in it. Whatever is there needs a browser to see. The conversation "
-               "is still here, and you can keep that for later.",
-               true);
-    return true;
-  }
-
-  document_ = extracted.title.empty() ? story->title : extracted.title;
-  document_ += "\n\n";
-  for (const std::string& paragraph : hn::paragraphsFromMarkdown(extracted.body)) {
-    document_ += paragraph;
-    document_ += "\n\n";
-  }
+  // Kept as well as shown, so the next open of this story needs no radio.
+  keepArticle(*story, true, document);
+  document_ = std::move(document);
   articleAvailable_ = true;
-  showDocument(extracted.title.empty() ? story->title.c_str() : extracted.title.c_str(), false);
+  const size_t newline = document_.find('\n');
+  const std::string title = newline == std::string::npos ? std::string() : document_.substr(0, newline);
+  showDocument(title.empty() ? story->title.c_str() : title.c_str(), false);
   return true;
+}
+
+// --- Refresh Apps On Sleep -------------------------------------------------
+
+bool HackerNewsActivity::sleepRefreshDue() {
+  // A reader who has never loaded a front page on this card has nothing to
+  // refresh, and no reason for the sleep to join anything on this app's behalf.
+  if (!Storage.exists(frontPath(hn::kFrontPageName).c_str())) return false;
+  return sleeprefresh::due(nowOrZero(), readStamp());
+}
+
+int HackerNewsActivity::refreshOnSleep(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                                       const uint32_t deadlineMs) {
+  // An instance that is never entered: no onEnter, no render, no input. Only
+  // the card and the radio, through the same fetch, parse and keep path an
+  // opened app uses, so the page it leaves is the one the app opens on.
+  auto self = makeUniqueNoThrow<HackerNewsActivity>(renderer, mappedInput);
+  if (!self) return -1;
+  self->headless_ = true;
+  self->deadlineMs_ = deadlineMs;
+  if (!self->fetchFrontPage()) return -1;
+  // Stamped once the page is in: a read ahead cut short by the budget still
+  // left a fresh front page, and the next due sleep picks up where it stopped.
+  if (!writeWholeFile(frontPath(hn::kFrontStampName), std::to_string(nowOrZero()) + "\n")) {
+    LOG_ERR("HN", "could not write the refresh stamp");
+  }
+
+  std::vector<uint32_t> kept;
+  for (const String& name : Storage.listFiles(hn::kFrontDir, 4 * kMaxStories + 8)) {
+    const uint32_t id = hn::keptArticleId(name.c_str());
+    if (id != 0) kept.push_back(id);
+  }
+
+  int read = 0;
+  int failedInARow = 0;
+  for (const size_t index : hn::readAheadPlan(self->stories_, kept)) {
+    if (static_cast<int32_t>(deadlineMs - millis()) < static_cast<int32_t>(kMinReadAheadMs)) break;
+    const hn::Story& story = self->stories_[index];
+    std::string document;
+    const Extract result = self->extractArticle(story, document);
+    if (result == Extract::Failed) {
+      // 429 is the extractor's rate limit, and asking again only extends it.
+      // Two other failures in a row read as a network going away.
+      if (HttpDownloader::lastStatus() == 429 || ++failedInARow >= 2) break;
+      continue;
+    }
+    failedInARow = 0;
+    self->keepArticle(story, result == Extract::Ok, document);
+    if (result == Extract::Ok) ++read;
+  }
+  return read;
 }
 
 bool HackerNewsActivity::fetchComments() {
@@ -875,6 +1092,13 @@ void HackerNewsActivity::render(RenderLock&&) {
       model.topIndex = topIndex_;
       model.showingSaved = saved;
       if (saved) model.title = "SAVED";
+      if (!saved && !listItems_.empty()) {
+        // A front page is showing, kept from the card or fetched earlier: the
+        // way to a newer one. An empty front page has LOAD instead, in its
+        // empty state, and never both.
+        model.trailingLabel = "UPDATE";
+        model.trailingAction = hnui::ActionUpdateFrontPage;
+      }
       if (listItems_.empty()) {
         // Both shelves, from one place. An empty front page is now the ordinary
         // opening screen -- the radio is down until something asks for it -- so

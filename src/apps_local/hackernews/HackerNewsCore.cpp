@@ -544,4 +544,51 @@ bool CommentScanner::feed(const char* data, const size_t length) {
   return true;
 }
 
+// --- The front page kept on the card ----------------------------------------
+
+std::string keptArticleName(const uint32_t id, const bool readable) {
+  return std::to_string(id) + (readable ? ".txt" : ".no");
+}
+
+uint32_t keptArticleId(const std::string_view name) {
+  const size_t dot = name.find('.');
+  if (dot == 0 || dot == std::string_view::npos) return 0;
+  const std::string_view ext = name.substr(dot);
+  if (ext != ".txt" && ext != ".no") return 0;
+  uint64_t id = 0;
+  for (size_t i = 0; i < dot; ++i) {
+    const char c = name[i];
+    if (c < '0' || c > '9') return 0;
+    id = id * 10 + static_cast<uint64_t>(c - '0');
+    if (id > 0xFFFFFFFFull) return 0;
+  }
+  return static_cast<uint32_t>(id);
+}
+
+bool keptFileStale(const std::string_view name, const std::vector<Story>& stories) {
+  const uint32_t id = keptArticleId(name);
+  if (id == 0) return false;
+  for (const Story& story : stories) {
+    if (story.id == id) return false;
+  }
+  return true;
+}
+
+std::vector<size_t> readAheadPlan(const std::vector<Story>& stories, const std::vector<uint32_t>& kept, const int cap) {
+  std::vector<size_t> plan;
+  for (size_t i = 0; i < stories.size() && static_cast<int>(plan.size()) < cap; ++i) {
+    const Story& story = stories[i];
+    if (story.id == 0 || story.url.empty() || !urlCanBeArticle(story.url)) continue;
+    bool have = false;
+    for (const uint32_t id : kept) {
+      if (id == story.id) {
+        have = true;
+        break;
+      }
+    }
+    if (!have) plan.push_back(i);
+  }
+  return plan;
+}
+
 }  // namespace hn

@@ -559,6 +559,56 @@ void testMalformedInput() {
 
 }  // namespace
 
+// The front page kept on the card: which articles a sleep refresh reads ahead,
+// and which kept files a new front page makes stale.
+void testKeptFrontPage() {
+  auto story = [](uint32_t id, const char* url) {
+    hn::Story s;
+    s.id = id;
+    s.title = "t";
+    s.url = url;
+    return s;
+  };
+  std::vector<hn::Story> page = {
+      story(101, "https://example.com/essay"),      // readable link
+      story(102, ""),                               // Ask HN: its words are the thread
+      story(103, "https://example.com/paper.pdf"),  // the free gate turns a PDF away
+      story(104, "https://blog.example.org/post"),  // readable, already kept
+      story(105, "https://news.example.net/a"),     // readable
+  };
+
+  CHECK_EQ(hn::keptArticleName(101, true), std::string("101.txt"));
+  CHECK_EQ(hn::keptArticleName(101, false), std::string("101.no"));
+  CHECK(hn::keptArticleId("101.txt") == 101u);
+  CHECK(hn::keptArticleId("4294967295.no") == 4294967295u);
+  CHECK(hn::keptArticleId("4294967296.txt") == 0u);  // past uint32: not ours
+  CHECK(hn::keptArticleId("page.json") == 0u);
+  CHECK(hn::keptArticleId("refreshed.txt") == 0u);
+  CHECK(hn::keptArticleId(".txt") == 0u);
+  CHECK(hn::keptArticleId("12a.txt") == 0u);
+  CHECK(hn::keptArticleId("12.tmp") == 0u);
+
+  // Front-page order, skipping the text post, the PDF and what is kept.
+  const std::vector<size_t> plan = hn::readAheadPlan(page, {104});
+  CHECK(plan.size() == 2);
+  CHECK(plan.size() == 2 && plan[0] == 0 && plan[1] == 4);
+  // The cap counts reads, not stories looked at.
+  const std::vector<size_t> one = hn::readAheadPlan(page, {}, 1);
+  CHECK(one.size() == 1 && one[0] == 0);
+  CHECK(hn::readAheadPlan(page, {101, 104, 105}).empty());
+  CHECK(hn::readAheadPlan({}, {}).empty());
+
+  // Stale: a kept article whose story left the page. Never the page itself,
+  // the stamp, or a file that is not a kept article.
+  CHECK(!hn::keptFileStale("101.txt", page));
+  CHECK(!hn::keptFileStale("103.no", page));
+  CHECK(hn::keptFileStale("999.txt", page));
+  CHECK(hn::keptFileStale("999.no", page));
+  CHECK(!hn::keptFileStale("page.json", page));
+  CHECK(!hn::keptFileStale("refreshed.txt", page));
+  CHECK(!hn::keptFileStale("notes.md", page));
+}
+
 int main() {
   testCommentOrdering();
   testCommentTree();
@@ -574,6 +624,7 @@ int main() {
   testHnHtml();
   testExtractorSplit();
   testMarkdownFlattening();
+  testKeptFrontPage();
 
   std::printf("%d checks, %d failed\n", checksRun, checksFailed);
   return checksFailed == 0 ? 0 : 1;

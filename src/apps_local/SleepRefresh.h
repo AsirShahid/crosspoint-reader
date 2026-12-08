@@ -5,10 +5,10 @@
 // setting, an attended sleep, the radio allowed) and owns the Wi-Fi join, the
 // same joinWifiForSleep() Sync On Sleep and plugin delivery use.
 //
-// Covered: HOOPS, RSS and Weather -- the online apps that keep what they read
-// on the card and open on it. Not covered, on purpose:
-//   Hacker News  keeps no front page on the card (it is fetched into RAM each
-//                time the app opens), so there is nothing to have ready.
+// Covered: HOOPS, RSS, Weather and Hacker News -- the online apps that keep
+// what they read on the card and open on it. Hacker News keeps its last front
+// page and reads its top articles ahead (HackerNewsCore.h, kFrontDir), once a
+// front page has been loaded on the card by hand. Not covered, on purpose:
 //   Instapaper   syncs both ways: reading positions and archiving go to the
 //                account. Writing to someone's account from a sleeping device
 //                is a different decision from reading a feed, and stays a tap.

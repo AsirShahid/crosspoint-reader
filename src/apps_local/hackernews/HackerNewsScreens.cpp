@@ -42,7 +42,8 @@ constexpr int kFooterHeight = toybox::kPillHeight;
 const char* saveChipLabel(const bool saved) { return saved ? "SAVED" : "SAVE"; }
 
 void chrome(toybox::Screen& screen, const char* title, const char* rightLabel,
-            const fui::TextStyle* titleText = nullptr, const bool showSave = false, const bool saved = false) {
+            const fui::TextStyle* titleText = nullptr, const bool showSave = false, const bool saved = false,
+            const char* trailingLabel = nullptr, const fui::ActionId trailingAction = fui::NO_ACTION) {
   fui::HeaderProps header;
   header.title = title;
   if (showSave) {
@@ -55,6 +56,17 @@ void chrome(toybox::Screen& screen, const char* title, const char* rightLabel,
     header.trailingLabel = saveChipLabel(saved);
     header.trailingAction = saved ? ActionUnsave : ActionSave;
     header.trailingStyles = saved ? toybox::bandFilledStyles() : toybox::bandOutlineStyles();
+    header.trailingRadius = toybox::kPillRadius / 2;
+  } else if (trailingLabel != nullptr && trailingAction != fui::NO_ACTION) {
+    // A word in an outlined chip, the way Weather's band offers DONE: the same
+    // shape as the save chip, so a tappable thing on the band looks like one.
+    header.trailingLabel = trailingLabel;
+    header.trailingText = screen.theme().smallText;
+    header.trailingText.color = fui::Color::White;
+    header.trailingText.align = fui::TextAlign::Center;
+    header.trailingText.maxLines = 1;
+    header.trailingAction = trailingAction;
+    header.trailingStyles = toybox::bandOutlineStyles();
     header.trailingRadius = toybox::kPillRadius / 2;
   }
   header.rightLabel = rightLabel;
@@ -202,7 +214,7 @@ int16_t listTitleWidth(const fui::DrawTarget& target, const fui::DeviceContext& 
 }
 
 void buildList(toybox::Screen& screen, const ListModel& model) {
-  chrome(screen, model.title, nullptr);
+  chrome(screen, model.title, nullptr, nullptr, false, false, model.trailingLabel, model.trailingAction);
 
   // The two halves of the library, as a pair of segments rather than a toggle:
   // each names where it goes, so the one you are already in is simply inert.

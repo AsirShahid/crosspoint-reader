@@ -5,8 +5,9 @@
 //
 // When the reader is put to sleep, the sleep screen goes up first and then,
 // behind it, the online apps that keep what they read on the card (HOOPS, RSS,
-// Weather) fetch again, so each opens on today's posts or forecast instead of
-// waiting on the radio. It rides the same sleep-time join as Sync On Sleep and
+// Weather, Hacker News) fetch again, so each opens on today's posts, forecast
+// or front page instead of waiting on the radio. Hacker News also reads its
+// top articles ahead, so they open with no radio at all. It rides the same sleep-time join as Sync On Sleep and
 // Live (main.cpp joinWifiForSleep): saved networks in range only, never below
 // 20% battery, given up quietly when nothing joins.
 //

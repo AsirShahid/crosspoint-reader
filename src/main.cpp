@@ -767,9 +767,9 @@ static void syncBookOnSleep(const bool allowNetwork) {
   syncEngine::syncOnSleep();
 }
 
-// FORK: Refresh Apps On Sleep (apps_local/SleepRefresh.h). HOOPS, RSS and
-// Weather fetch again behind the sleep screen, each at most every six hours,
-// so they open on fresh content instead of waiting on the radio. Same join as
+// FORK: Refresh Apps On Sleep (apps_local/SleepRefresh.h). HOOPS, RSS,
+// Weather and Hacker News fetch again behind the sleep screen, each at most
+// every six hours, so they open on fresh content instead of waiting on the radio. Same join as
 // Sync On Sleep (saved networks in range, never below 20% battery, given up
 // quietly), and asked AFTER it so a sleep that already joined pays nothing
 // more for the radio. Nothing due means no join at all.

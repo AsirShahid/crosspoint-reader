@@ -55,6 +55,7 @@ def need(cond, msg):
 main = Path("src/main.cpp").read_text()
 rss = Path("src/apps_local/rss/RssActivity.cpp").read_text()
 wx = Path("src/apps_local/weather/WeatherActivity.cpp").read_text()
+hn = Path("src/apps_local/hackernews/HackerNewsActivity.cpp").read_text()
 mod = Path("src/apps_local/SleepRefresh.cpp").read_text() + Path("src/apps_local/SleepRefreshCore.h").read_text()
 
 # --- main.cpp: order inside enterDeepSleep ---------------------------------
@@ -115,6 +116,35 @@ wo = re.search(r"bool WeatherActivity::refreshOnSleep\(.*?\{(.*?)\n\}", wx, re.S
 need(wo and wo.group(1).find("headless_ = true") >= 0 and
      wo.group(1).find("headless_ = true") < wo.group(1).find("fetchForecast()"),
      "WeatherActivity::refreshOnSleep() must set headless_ before fetching")
+
+# --- Hacker News headless -----------------------------------------------------
+sr = Path("src/apps_local/SleepRefresh.cpp").read_text()
+ad = re.search(r"bool anyDue\(.*?\{(.*?)\n\}", sr, re.S)
+need(ad and "HackerNewsActivity::sleepRefreshDue()" in ad.group(1), "anyDue() must ask Hacker News")
+rn = re.search(r"void run\(.*?\{(.*?)\n\}", sr, re.S)
+need(rn and re.search(r"if \(HackerNewsActivity::sleepRefreshDue\(\)\) \{\s*hn = HackerNewsActivity::refreshOnSleep\(", rn.group(1)),
+     "run() must refresh Hacker News only when it is due")
+def body(name):
+    m = re.search(r"\n[\w:<>,\s]*HackerNewsActivity::" + name + r"\(.*?\) \{(.*?)\n\}\n", hn, re.S)
+    need(m, "HackerNewsActivity::%s() not found" % name)
+    return m.group(1) if m else ""
+ho = body("refreshOnSleep")
+need(ho.find("headless_ = true") >= 0 and ho.find("headless_ = true") < ho.find("fetchFrontPage()"),
+     "HackerNewsActivity::refreshOnSleep() must set headless_ before fetching")
+need("->onEnter(" not in ho, "HackerNewsActivity::refreshOnSleep() must not enter the activity")
+need("lastStatus() == 429" in ho, "the read ahead must stop on the extractor's rate limit (429)")
+need("kMinReadAheadMs" in ho, "no read ahead may start without kMinReadAheadMs of budget left")
+# Everything the headless path runs must draw nothing and read no input.
+for name in ("refreshOnSleep", "fetchFrontPage", "parseFrontPage", "keepFrontPage", "extractArticle", "keepArticle"):
+    need(not re.search(r"requestUpdate|RenderLock|showNotice|showDocument|mappedInput\.|ensureConnected|startActivityForResult",
+                       body(name)),
+         "HackerNewsActivity::%s() runs headless and must not paint, read input or raise the picker" % name)
+ea = body("extractArticle")
+need(re.search(r"if \(headless && static_cast<int32_t>\(millis\(\) - deadline\) >= 0\)", ea),
+     "extractArticle() must give up at the deadline when headless")
+sd = body("sleepRefreshDue")
+need("Storage.exists(" in sd and sd.find("Storage.exists(") < sd.find("sleeprefresh::due("),
+     "Hacker News is due only once a front page has been loaded on the card")
 
 if fails:
     for f in fails: print("FAIL sleeprefresh ", f)
