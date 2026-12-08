@@ -180,6 +180,8 @@ jobs:
 
   apk:
     needs: version
+    # The apk input exists only for a manual dispatch; a tag push builds it.
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.apk }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
