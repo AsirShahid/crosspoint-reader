@@ -126,6 +126,28 @@ jobs:
             | grep -m1 'CROSSPOINT-BOARD-V1:' || { echo "no board tag"; exit 1; }
           ls -l .pio/build/${{ inputs.env || 'x4pro-gh_release' }}/firmware.bin
 
+      # The app slot is the hard ceiling. An image past it cannot be OTA'd
+      # (esp_ota_begin refuses it) and must not be handed to a flasher, so a
+      # build that crosses it fails here rather than at a reader. 7.94MB is
+      # already the largest equal pair two OTA slots can have on this 16MB
+      # chip, so the number cannot be raised; warn from 90% so the wall is
+      # visible before it is hit.
+      - name: Image fits its slot
+        run: |
+          env_dir=".pio/build/${{ inputs.env || 'x4pro-gh_release' }}"
+          slot_hex=$(awk -F, '$1 ~ /^app0/ {gsub(/ /,"",$5); print $5}' partitions.csv)
+          slot=$((16#${slot_hex#0x}))
+          size=$(stat -c%s "$env_dir/firmware.bin")
+          pct=$((size * 100 / slot))
+          echo "app image $size B of a $slot B slot: ${pct}% used, $((slot - size)) B free"
+          if [ "$size" -gt "$slot" ]; then
+            echo "::error::image is $((size - slot)) B past the app slot and cannot be flashed or OTA'd"
+            exit 1
+          fi
+          if [ "$pct" -ge 90 ]; then
+            echo "::warning::image is at ${pct}% of its slot; the table cannot grow, so trim the image"
+          fi
+
       # The app-only image the OTA updater installs, under the exact name the
       # reader asks releases/latest for.
       - name: Name the OTA image
