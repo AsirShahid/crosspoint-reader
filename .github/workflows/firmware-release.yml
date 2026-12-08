@@ -131,16 +131,13 @@ jobs:
 
       # The full image writes bootloader, partition table and app: the way back
       # from a device whose partition table predates the 7.94MB app slots.
+      # PlatformIO already merges it (firmware.factory.bin); a separate esptool
+      # merge would also need boot_app0.bin, which only the framework carries.
       - name: Build the full USB image
         run: |
           env_dir=".pio/build/${{ inputs.env || 'x4pro-gh_release' }}"
-          pip install esptool
-          python -m esptool --chip esp32s3 merge_bin -o \
-            "crosspoint-${{ needs.version.outputs.version }}-x4pro-full.bin" \
-            0x0 "$env_dir/bootloader.bin" \
-            0x8000 "$env_dir/partitions.bin" \
-            0xe000 "$env_dir/boot_app0.bin" \
-            0x10000 "$env_dir/firmware.bin"
+          cp "$env_dir/firmware.factory.bin" \
+            "crosspoint-${{ needs.version.outputs.version }}-x4pro-full.bin"
 
       - name: Checksums
         run: sha256sum crosspoint-${{ needs.version.outputs.version }}-x4pro*.bin | tee SHA256SUMS
@@ -171,9 +168,11 @@ jobs:
         with:
           gradle-version: '8.14.3'
 
-      - uses: android-actions/setup-android@v3
+      # The runner image already carries the Android SDK; setup-android@v3
+      # fails on current images looking for the retired 'tools' package.
       - name: Android SDK packages
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        run: |
+          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
 
       # Signing key: repository secrets RELAY_KEYSTORE_B64 (base64 of the
       # release .jks) and RELAY_KEYSTORE_PASSWORD. Without them the APK is
