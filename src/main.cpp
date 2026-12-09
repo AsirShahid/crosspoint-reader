@@ -109,7 +109,13 @@ static constexpr uint64_t kTimerWakeMicros = static_cast<uint64_t>(CROSSPLAY_TIM
 #if !defined(SIMULATOR)
 #include "network/OtaBootSwitch.h"
 #endif
-#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+// wolfSSL's heap in PSRAM on the boards that have it. Not just the Picco: the
+// X4 Pro is the same SoC with 8 MB of PSRAM idle, and the fault it fixes there
+// showed up here as intermittent "no answer" fetches (Weather, HOOPS, Hacker
+// News) and an ESP_ERROR_CHECK abort inside the driver stack, all of which
+// succeed when retried. A handshake's many ~2 KB allocations otherwise come out
+// of the internal DRAM the Wi-Fi driver allocates from.
+#if (FREEINK_DEVICE_PICCO || FREEINK_DEVICE_X4PRO) && !defined(SIMULATOR)
 #include "network/WolfsslPsramAllocators.h"
 #endif
 #include "nvs.h"
@@ -1048,7 +1054,15 @@ void setup() {
 
   powerManager.begin();
 
-#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+#if !defined(SIMULATOR)
+  // One line at boot, so a crash report or a serial capture says whether the
+  // device came up with a working heap: the fetch failures that retry away are
+  // the signature of one that did not.
+  LOG_INF("BOOT", "heap %u free, largest block %u, PSRAM %u free", static_cast<unsigned>(ESP.getFreeHeap()),
+          static_cast<unsigned>(ESP.getMaxAllocHeap()), static_cast<unsigned>(ESP.getFreePsram()));
+#endif
+
+#if (FREEINK_DEVICE_PICCO || FREEINK_DEVICE_X4PRO) && !defined(SIMULATOR)
   useWolfsslPsramAllocators();
 #endif
 
