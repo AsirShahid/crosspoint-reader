@@ -39,4 +39,20 @@ namespace devicehost {
 // Callers append ".local" themselves; nothing here assumes a use.
 const char* mdnsName();
 
+// Make this unit answer to stock CrossPoint's name as well as its own.
+//
+// The official CrossPoint app (FreeInk, com.crosspointreader.sync) ships that
+// name as its Reader address default and has no discovery of its own. With
+// only the per-unit name, every install of that app shows "Reader not found"
+// until the address is typed by hand -- which is exactly what happened when
+// this fork took CrossPlay's branding. The reader now delegates the old name
+// to its current address. The unique name stays the one it prints and puts in
+// QR codes; the old one exists so an app, a bookmark or an instruction written
+// against stock CrossPoint still lands.
+//
+// Call after MDNS.begin() has succeeded, with the interface a client will use
+// already holding an IPv4 address (AP or STA). Returns false when mDNS is not
+// running or no address is assigned; the unique name is unaffected either way.
+bool addLegacyHostname();
+
 }  // namespace devicehost

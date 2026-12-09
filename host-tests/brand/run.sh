@@ -233,6 +233,9 @@ ALLOWED_EXACT = {
         "the hostname fallback inside the discovery reply on the next line",
     ("src/util/FirmwareIdentity.h", '"crosspoint"'):
         "the firmware FAMILY plugin catalogs match against; a protocol value, not a label",
+    ("src/util/DeviceHostname.cpp", '"crosspoint"'):
+        "the stock mDNS name the official companion app still defaults to; "
+        "the reader answers it as a delegated alias beside its own name",
 }
 
 # Translation keys naming something upstream publishes, so the words stay

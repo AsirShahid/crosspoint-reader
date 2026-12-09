@@ -87,6 +87,10 @@ void CalibreConnectActivity::startWebServer() {
   MDNS.end();
   if (MDNS.begin(devicehost::mdnsName())) {
     // mDNS is optional for the Calibre plugin but still helpful for users.
+    // The alias keeps the stock name answering here too; see DeviceHostname.h.
+    if (!devicehost::addLegacyHostname()) {
+      LOG_DBG("CAL", "legacy hostname alias not added");
+    }
     LOG_DBG("CAL", "mDNS started: http://%s.local/", devicehost::mdnsName());
   }
 

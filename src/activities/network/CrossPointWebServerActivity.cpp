@@ -52,6 +52,13 @@ void stopDnsServer() {
 void restartMdns(const char* hostname, const char* tag) {
   MDNS.end();
   if (MDNS.begin(hostname)) {
+    // Stock CrossPoint's name is answered beside the per-unit one: the
+    // official companion app still asks for it by default. Failure is not
+    // fatal -- the unique name, the QR code and the printed URL are what this
+    // reader advertises, and they do not depend on the alias.
+    if (!devicehost::addLegacyHostname()) {
+      LOG_DBG(tag, "legacy hostname alias not added");
+    }
     LOG_DBG(tag, "mDNS started: http://%s.local/", hostname);
   } else {
     LOG_DBG(tag, "WARNING: mDNS failed to start");
