@@ -91,7 +91,9 @@ bool belongsToControlsGroup(const SettingInfo& setting, ControlsGroup group) {
              field == &CrossPointSettings::backShortToFileBrowser;
     case ControlsGroup::Side:
       return shared || field == &CrossPointSettings::sideButtonLayout ||
-             field == &CrossPointSettings::sideButtonFollowOrientation;
+             field == &CrossPointSettings::sideButtonFollowOrientation ||
+             // FORK CHANGE: the side-pair shortcut; a DynamicEnum row, so it carries a key and no field
+             (setting.key && std::strcmp(setting.key, "comboUpDown") == 0);
     case ControlsGroup::Touch:
       return field == &CrossPointSettings::touchReaderControls || field == &CrossPointSettings::pageTurnGesture ||
              field == &CrossPointSettings::previousPageGesture || field == &CrossPointSettings::showReaderMenu;

@@ -18,6 +18,7 @@ namespace fui = freeink::ui;
 void MappedInputManager::update(const bool deferHomeButtonAction) const {
   remoteInput.reset();
   gpio.update();
+  sidePressMask = sidePressDeliver = 0;  // FORK CHANGE: the side-pair gate is per frame
   const bool powerHeld = gpio.isPressed(HalGPIO::BTN_POWER);
   const bool powerReleased = gpio.wasReleased(HalGPIO::BTN_POWER);
   const bool sharedConfirmRelease =
@@ -192,6 +193,12 @@ bool MappedInputManager::readButton(const uint8_t buttonIndex, bool (HalGPIO::*f
   // ONE edge it is about: presses and levels are read raw, so a held button
   // still reads as held and a fresh press still arrives.
   if (fn == &HalGPIO::wasReleased && releaseGate.swallowsRelease(buttonIndex)) return false;
+  // FORK CHANGE: a side press the side-pair shortcut is holding back, or handing on late (setSidePressGate()).
+  if (fn == &HalGPIO::wasPressed && (buttonIndex == HalGPIO::BTN_UP || buttonIndex == HalGPIO::BTN_DOWN)) {
+    const uint8_t bit = buttonIndex == HalGPIO::BTN_UP ? SIDE_UP_BIT : SIDE_DOWN_BIT;
+    if (sidePressDeliver & bit) return true;
+    if (sidePressMask & bit) return false;
+  }
   return (gpio.*fn)(buttonIndex);
 }
 

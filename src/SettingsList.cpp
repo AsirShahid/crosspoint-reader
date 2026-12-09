@@ -195,6 +195,7 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   emit(buildShortPowerButtonSetting());
   emit(buildButtonComboSetting(StrId::STR_COMBO_PWR_UP, &CrossPointSettings::comboPwrUp, "comboPwrUp"));
   emit(buildButtonComboSetting(StrId::STR_COMBO_PWR_DOWN, &CrossPointSettings::comboPwrDown, "comboPwrDown"));
+  emit(buildButtonComboSetting(StrId::STR_COMBO_UP_DOWN, &CrossPointSettings::comboUpDown, "comboUpDown"));
   // Always persisted; isHiddenOnDevice() hides it when the IMU probe fails.
   emit(SettingInfo::Enum(StrId::STR_TILT_PAGE_TURN, &CrossPointSettings::tiltPageTurn,
                          {StrId::STR_STATE_OFF, StrId::STR_NORMAL, StrId::STR_INVERTED}, "tiltPageTurn",

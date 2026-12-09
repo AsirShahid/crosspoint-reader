@@ -200,6 +200,13 @@ class MappedInputManager {
   HomeButtonAction homeButtonAction() const { return homeAction; }
   // Makes `action` the one-frame action of the next update(), as if a button gesture had produced it.
   void queueAction(const HomeButtonAction action) const { deferredHomeAction = action; }
+  // FORK CHANGE: the side-pair shortcut's press gate for this frame (SidePairInput, main.cpp). A masked side press
+  // reads as not pressed; a delivered one reads as pressed, a few frames after the button went down. Reset by
+  // update(), so it only ever applies to the frame it was set in.
+  void setSidePressGate(const bool maskUp, const bool maskDown, const bool deliverUp, const bool deliverDown) const {
+    sidePressMask = static_cast<uint8_t>((maskUp ? SIDE_UP_BIT : 0) | (maskDown ? SIDE_DOWN_BIT : 0));
+    sidePressDeliver = static_cast<uint8_t>((deliverUp ? SIDE_UP_BIT : 0) | (deliverDown ? SIDE_DOWN_BIT : 0));
+  }
   void resetHomeButtonInput() const {
     homeButtonInput.reset();
     deferredHomeAction = HomeButtonAction::Ignore;
@@ -266,6 +273,11 @@ class MappedInputManager {
   // Mutable for the same reason touchHeldOverride* below are: every read
   // accessor on this class is const and the bookkeeping rides along with them.
   mutable ButtonReleaseGate releaseGate;
+  // FORK CHANGE: see setSidePressGate().
+  static constexpr uint8_t SIDE_UP_BIT = 1;
+  static constexpr uint8_t SIDE_DOWN_BIT = 2;
+  mutable uint8_t sidePressMask = 0;
+  mutable uint8_t sidePressDeliver = 0;
 
   mutable RemoteButtonInput remoteInput;
   mutable HomeButtonInput homeButtonInput;

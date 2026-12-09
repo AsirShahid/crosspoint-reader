@@ -8,7 +8,8 @@ options depend on the device.
   **Power + Side Up** and **Power + Side Down**.
 - **Front buttons** contains remapping, orientation, Back behavior, and the two
   long-press settings at the bottom.
-- **Side buttons** contains the reader layout, orientation, and page-turn long press.
+- **Side buttons** contains the reader layout, orientation, page-turn long press, and the
+  **Hold Side Up + Down** shortcut.
 - **Taps and gestures** contains **Touch controls while reading** and the page/menu gestures.
 
 On OnePage, the front buttons are Back, Left, Right, and Confirm from left to
@@ -33,6 +34,13 @@ Power + Side Down defaults to Take screenshot and Power + Side Up to Ignore. A s
 once; the other actions run when the buttons are released. Bookmark, CrossPoint Sync, Reader Menu,
 and Links and Footnotes apply while reading. A shortcut set to Ignore does nothing special: the two
 buttons behave as they do on their own.
+
+**Hold Side Up + Down** is a shortcut on the two side buttons: hold both for half a second. It offers
+the same actions and defaults to Refresh Screen, a full clean refresh of the screen you are on.
+Screenshot and Refresh Screen act as soon as the half second is up; the other actions run when you let
+go. Letting go sooner does nothing, and no page turns. While the shortcut is assigned, a single side
+button press waits up to 60 ms in case the other button joins it; set the shortcut to **Ignore** to
+remove that wait.
 
 On X4 Pro, set **Home button gestures → Tap → Browse Files** to return from
 a reading page to the folder containing the current book. You can also assign

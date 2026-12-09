@@ -87,6 +87,10 @@ This shortcut can be reassigned or turned off, and a second one (Power and the u
 
 Alternatively, while reading a book, open the reader menu and select **Take screenshot** -- by tapping the centre of the page on the X4 Pro, or with the **Confirm** button on a device that has one.
 
+### Refreshing the Screen
+
+Hold both side buttons (Side Up and Side Down) together for half a second to give the screen a full clean refresh, for example to clear ghosting. While reading, the page is redrawn. With this shortcut at hand you can set **Refresh Frequency** (Settings → Display) to 30 pages or Never. The shortcut can be reassigned or turned off in **Settings → Controls → Side buttons** (see the [Controls guide](docs/controls.md)).
+
 ### Control Center and Frontlight
 
 The Control Center is available on all touch devices. Devices with a frontlight also show light controls. The X4 Pro has adjustable brightness and warmth; the Paper Mono has adjustable brightness only.
@@ -285,7 +289,7 @@ Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **L
   - "In Reader" - Show battery percentage everywhere except in reading mode
   - "Always" - Always hide battery percentage
 
-- **Refresh Frequency**: Set how often the screen does a full refresh while reading to reduce ghosting; options are every 1, 5, 10, 15, or 30 pages.
+- **Refresh Frequency**: Set how often the screen does a full refresh while reading to reduce ghosting; options are every 1, 5, 10, 15, or 30 pages, or Never (refresh by hand with the side-button shortcut instead).
 
 - **UI Theme**: Set which UI theme to use:
   

@@ -325,6 +325,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t comboPwrUp = COMBO_IGNORE;
   // The screenshot shortcut the firmware always had; now it can be reassigned or turned off.
   uint8_t comboPwrDown = COMBO_SCREENSHOT;
+  // FORK CHANGE: both side buttons held together (SidePairInput). Refresh Screen by default: a manual full
+  // refresh for the ghosting the automatic ones would otherwise be needed for.
+  uint8_t comboUpDown = COMBO_REFRESH;
   uint8_t homeButtonTapAction = static_cast<uint8_t>(HomeButtonAction::Home);
   uint8_t homeButtonDoubleTapAction = static_cast<uint8_t>(HomeButtonAction::ToggleFrontlight);
   uint8_t homeButtonLongPressAction = static_cast<uint8_t>(HomeButtonAction::ReaderMenu);

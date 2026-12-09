@@ -120,6 +120,7 @@ static constexpr uint64_t kTimerWakeMicros = static_cast<uint64_t>(CROSSPLAY_TIM
 #include "util/ButtonNavigator.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenshotUtil.h"
+#include "util/SidePairInput.h"
 #include "util/SlideSwitch.h"
 #include "util/Timezones.h"
 #include "util/WakePolicy.h"
@@ -1503,6 +1504,16 @@ static bool parseSerialNumber(const char* start, const char* end, long& value) {
 }
 #endif
 
+// FORK CHANGE: one manual full refresh, whatever asked for it. The reader redraws its page with a clean
+// refresh; any other screen repaints what it last drew.
+static void manualScreenRefresh() {
+  LOG_DBG("MAIN", "Manual screen refresh triggered");
+  if (!activityManager.handleForcedRefresh()) {
+    RenderLock lock;
+    renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+  }
+}
+
 // The one-frame action a button shortcut stands for. Take screenshot is not here: loop() runs it itself.
 static HomeButtonAction buttonComboAction(const uint8_t action) {
   switch (action) {
@@ -1790,7 +1801,36 @@ void loop() {
   if (combo.finished != CrossPointSettings::COMBO_IGNORE && combo.finished != CrossPointSettings::COMBO_SCREENSHOT) {
     mappedInputManager.queueAction(buttonComboAction(combo.finished));
   }
-  if (combo.swallow) return;
+
+  // FORK CHANGE: both side buttons held together, doing what Settings > Controls > Side buttons assigns it
+  // (Refresh Screen by default). While it is assigned, a lone side press waits a moment for its partner before a
+  // screen sees it (SidePairInput); Ignore leaves the side buttons exactly as they were. Power owns them while a
+  // Power shortcut is active.
+  static SidePairInput sidePair;
+  SidePairInput::Frame pairFrame;
+  pairFrame.power = comboFrame.power;
+  pairFrame.up = comboFrame.up;
+  pairFrame.down = comboFrame.down;
+  pairFrame.upPressed = gpio.wasPressed(HalGPIO::BTN_UP);
+  pairFrame.downPressed = gpio.wasPressed(HalGPIO::BTN_DOWN);
+  pairFrame.released = gpio.wasReleased(HalGPIO::BTN_UP) || gpio.wasReleased(HalGPIO::BTN_DOWN);
+  const auto pair =
+      sidePair.update(millis(), pairFrame,
+                      combo.active ? static_cast<uint8_t>(CrossPointSettings::COMBO_IGNORE) : SETTINGS.comboUpDown);
+  mappedInputManager.setSidePressGate(pair.maskUpPress, pair.maskDownPress, pair.deliverUpPress, pair.deliverDownPress);
+  // Screenshot and Refresh act the moment the hold completes, so the flash answers the hold; the rest need the
+  // screen's own loop, which sees them once the buttons are up.
+  if (pair.started == CrossPointSettings::COMBO_SCREENSHOT) {
+    RenderLock lock;
+    ScreenshotUtil::takeScreenshot(renderer);
+  } else if (pair.started == CrossPointSettings::COMBO_REFRESH) {
+    manualScreenRefresh();
+  }
+  if (pair.finished != CrossPointSettings::COMBO_IGNORE && pair.finished != CrossPointSettings::COMBO_SCREENSHOT &&
+      pair.finished != CrossPointSettings::COMBO_REFRESH) {
+    mappedInputManager.queueAction(buttonComboAction(pair.finished));
+  }
+  if (combo.swallow || pair.swallow) return;
 
   if (mappedInputManager.wasPowerReleaseConsumed()) {
     mappedInputManager.resetPowerButtonInput();
@@ -1866,11 +1906,7 @@ void loop() {
   if (mappedInputManager.homeButtonAction() == HomeButtonAction::Refresh ||
       (SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::FORCE_REFRESH &&
        mappedInputManager.wasPowerSingleClick())) {
-    LOG_DBG("MAIN", "Manual screen refresh triggered");
-    if (!activityManager.handleForcedRefresh()) {
-      RenderLock lock;
-      renderer.displayBuffer(HalDisplay::HALF_REFRESH);
-    }
+    manualScreenRefresh();
   }
 
   // Refresh the battery icon when USB is plugged or unplugged.

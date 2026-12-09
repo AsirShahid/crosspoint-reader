@@ -117,6 +117,7 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   doc["doublePwrBtn"] = doublePwrBtn;
   doc["comboPwrUp"] = comboPwrUp;
   doc["comboPwrDown"] = comboPwrDown;
+  doc["comboUpDown"] = comboUpDown;
 
   // Language -- managed by LanguageSelectActivity, not in SettingsList.
   // Stored as ISO code string ("EN", "DE", ...) for stability across enum reorders.
@@ -281,6 +282,7 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   comboPwrUp = clamp(doc["comboPwrUp"] | (uint8_t)COMBO_IGNORE, (uint8_t)COMBO_ACTION_COUNT, (uint8_t)COMBO_IGNORE);
   comboPwrDown =
       clamp(doc["comboPwrDown"] | (uint8_t)COMBO_SCREENSHOT, (uint8_t)COMBO_ACTION_COUNT, (uint8_t)COMBO_SCREENSHOT);
+  comboUpDown = clamp(doc["comboUpDown"] | (uint8_t)COMBO_REFRESH, (uint8_t)COMBO_ACTION_COUNT, (uint8_t)COMBO_REFRESH);
   if (BoardConfig::hasHomeKey() && doc["homeButtonLongPressAction"].isNull() &&
       !doc["longPressMenuFunction"].isNull()) {
     static constexpr HomeButtonAction LEGACY[] = {HomeButtonAction::Sync,       HomeButtonAction::Ignore,
