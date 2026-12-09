@@ -47,6 +47,9 @@ class BookSyncActivity final : public Activity {
   std::string statusMessage;
   std::string errorMessage;
 
+  // Set by the manifest fetch's input poll when Back (or Home) is pressed while
+  // it waits on the network.
+  bool manifestCancel = false;
   // True when sync is configured to go through the phone instead of WiFi.
   bool viaPhone = false;
   bool bluetoothActive = false;

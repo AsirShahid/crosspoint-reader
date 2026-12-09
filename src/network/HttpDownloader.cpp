@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "DeviceReport.h"
+#include "RadioRecovery.h"
 #include "WifiPowerSaveGuard.h"
 
 extern "C" void wolfSSL_Arduino_Serial_Print(const char* const msg) { LOG_DBG("WOLFSSL", "%s", msg); }
@@ -147,7 +148,9 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
   }
 
   bool answeredBySameOrigin = true;
-  const freeink::FetchResult result = freeink::fetchResumable(
+  const auto attempt = [&]() {
+    answeredBySameOrigin = true;
+    return freeink::fetchResumable(
       url, options,
       [&](freeink::SecureHttpClient& http, const bool sameOrigin) {
         answeredBySameOrigin = sameOrigin;
@@ -162,6 +165,20 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
                 (unsigned)ESP.getMaxAllocHeap());
       },
       tracked, [&abortPoll] { return abortPoll(); });
+  };
+  freeink::FetchResult result = attempt();
+  // No response at all (status -1: DNS, connect or TLS never answered). The link
+  // may be associated in status only; rejoin once and run it again, so a reader
+  // that slept through its own deauth recovers instead of failing every app
+  // until someone opens the Wi-Fi screen. See RadioRecovery.h.
+  if (result.status < 0 && !result.aborted && !result.stopped) {
+    size_t retriedBytes = 0;
+    if (radiorecovery::reassociate()) {
+      result = attempt();
+      retriedBytes = result.bytes;
+      if (retriedBytes > 0) LOG_INF("HTTP", "answered after the re-join: %zu bytes", retriedBytes);
+    }
+  }
   if (bytesOut) *bytesOut = result.bytes;
   // FetchResult::status is -1 when no response arrived (bad URL, DNS, connect, TLS).
   closeRequest(url, result.status, answeredBySameOrigin);

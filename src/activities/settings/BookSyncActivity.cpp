@@ -173,7 +173,20 @@ bool BookSyncActivity::loadManifest() {
   } else {
     body.reserve(8 * 1024);
     bool tooBig = false;
-    fetched = HttpDownloader::fetchUrl(
+    // Cancellable: this is the first request after the Wi-Fi join, when a link
+    // that reports connected but carries nothing (or a DNS server that never
+    // answers) makes the connect and the lookup wait for their timeouts. This
+    // used to run inside one unpumped fetchUrl, so the screen sat there with
+    // Back dead until the user reset the device. The abort poll now reads Back
+    // through every wait, as the OTA check does.
+    manifestCancel = false;
+    const auto pump = [this](size_t, size_t) {
+      mappedInput.update();
+      if (mappedInput.wasReleased(MappedInputManager::Button::Back) || mappedInput.wasHomeGesture()) {
+        manifestCancel = true;
+      }
+    };
+    const auto fetchedResult = HttpDownloader::fetchUrlAbortable(
         manifestUrl,
         [&body, &tooBig](const uint8_t* data, size_t len) {
           if (body.size() + len > booksync::MAX_MANIFEST_BYTES) {
@@ -183,8 +196,13 @@ bool BookSyncActivity::loadManifest() {
           body.append(reinterpret_cast<const char*>(data), len);
           return true;
         },
-        KOREADER_STORE.getUsername(), KOREADER_STORE.getPassword());
+        pump, &manifestCancel);
+    fetched = fetchedResult == HttpDownloader::OK;
     if (tooBig) fetched = false;
+    if (manifestCancel) {
+      LOG_INF(TAG, "Manifest fetch stopped with Back");
+      return false;
+    }
   }
 
   if (!fetched) {
@@ -211,6 +229,12 @@ void BookSyncActivity::fetchManifest() {
   requestUpdate(true);
 
   if (!loadManifest()) {
+    if (manifestCancel) {
+      // Back is a request to leave, not a failure to report: the screen it
+      // returns to is the one it was opened from.
+      finish();
+      return;
+    }
     state = State::FAILED;
     errorMessage = tr(STR_SYNC_BOOKS_MANIFEST_FAILED);
     requestUpdate();

@@ -5,6 +5,7 @@
 #include <ResumableFetch.h>
 #include <WiFi.h>
 
+#include "../../network/RadioRecovery.h"
 #include "../../network/WifiPowerSaveGuard.h"
 
 namespace rss {
@@ -43,7 +44,8 @@ FetchOutcome fetchStreaming(const std::string& url, const std::function<bool(con
     }
     return aborted;
   };
-  const freeink::FetchResult result = freeink::fetchResumable(
+  const auto attempt = [&]() {
+  return freeink::fetchResumable(
       url, freeink::FetchOptions{},
       [](freeink::SecureHttpClient& http, bool) {
         http.setTimeout(kTimeoutMs);
@@ -52,6 +54,14 @@ FetchOutcome fetchStreaming(const std::string& url, const std::function<bool(con
         http.setUserAgent("CrossPlay-ESP32-" CROSSPOINT_VERSION);
       },
       sink, shouldAbort);
+  };
+  freeink::FetchResult result = attempt();
+  // Nothing came back at all: the link may be associated in status only. One
+  // re-join and one more try, as HttpDownloader does (RadioRecovery.h), so
+  // Weather, HOOPS and RSS recover from a stale association by themselves.
+  if (result.status < 0 && !result.aborted && !result.stopped && !aborted) {
+    if (radiorecovery::reassociate()) result = attempt();
+  }
   outcome.status = result.status < 0 ? 0 : result.status;
   outcome.bytes = result.bytes;
   outcome.complete = result.complete && result.status >= 200 && result.status < 300;
