@@ -1021,4 +1021,19 @@ bool parseRead(const std::string_view text, ReadSet& out) {
   return true;
 }
 
+std::string describeFailure(const int status, const int seconds) {
+  if (status <= 0) return seconds > 0 ? "no answer after " + std::to_string(seconds) + "s" : "no answer";
+  if (status >= 200 && status < 300) return "not a feed";
+  return "HTTP " + std::to_string(status);
+}
+
+std::string refreshFailureMessage(const int feedCount, const std::vector<std::string>& reasons, const int failedTotal) {
+  std::string out = "No feed answered (0 of " + std::to_string(feedCount) + ").";
+  for (const std::string& reason : reasons) out += " " + reason + ".";
+  const int more = failedTotal - static_cast<int>(reasons.size());
+  if (more > 0) out += " And " + std::to_string(more) + " more.";
+  out += " Check Wi-Fi, then refresh again.";
+  return out;
+}
+
 }  // namespace rss

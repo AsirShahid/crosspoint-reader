@@ -1000,6 +1000,19 @@ void testJsonString() {
 
 }  // namespace
 
+void testRefreshFailureWords() {
+  CHECK(rss::describeFailure(0) == "no answer");
+  CHECK(rss::describeFailure(-1) == "no answer");
+  CHECK(rss::describeFailure(0, 20) == "no answer after 20s");
+  CHECK(rss::describeFailure(403, 5) == "HTTP 403");
+  CHECK(rss::describeFailure(403) == "HTTP 403");
+  CHECK(rss::describeFailure(200) == "not a feed");
+  const std::vector<std::string> reasons = {"The Ringer: no answer", "Tom Ziller: HTTP 403"};
+  CHECK(rss::refreshFailureMessage(9, reasons, 2) ==
+            "No feed answered (0 of 9). The Ringer: no answer. Tom Ziller: HTTP 403. Check Wi-Fi, then refresh again.");
+  CHECK(rss::refreshFailureMessage(9, reasons, 9).find("And 7 more.") != std::string::npos);
+}
+
 int main() {
   testRss2();
   testAtom();
@@ -1040,6 +1053,7 @@ int main() {
   testReadState();
   testDeskQueuesAndAnswers();
   testJsonString();
+  testRefreshFailureWords();
   std::printf("%d checks, %d failed\n", checksRun, checksFailed);
   return checksFailed == 0 ? 0 : 1;
 }

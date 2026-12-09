@@ -248,4 +248,14 @@ bool parseRead(std::string_view text, ReadSet& out);
 // Tabs and line breaks out of a field, so it cannot swallow the next one.
 std::string flatField(std::string_view text);
 
+// Why one feed read failed, in words a reader can act on. `status` is what the
+// socket got (0: nothing came back, so a timeout, a dead host or a link that is
+// up in name only; `seconds` is how long it waited, which tells a timeout from
+// an instant refusal); a 2xx that still was not a usable feed is "not a feed".
+std::string describeFailure(int status, int seconds = 0);
+
+// What a refresh in which no feed answered says, given each failure as
+// "<feed>: <reason>". Names the first few, counts the rest, and says what to do.
+std::string refreshFailureMessage(int feedCount, const std::vector<std::string>& reasons, int failedTotal);
+
 }  // namespace rss

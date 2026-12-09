@@ -10,9 +10,13 @@
 namespace rss {
 namespace {
 
-// Long enough for a slow blog on a weak signal, short enough that a dead host
-// costs a refresh seconds rather than minutes.
-constexpr uint32_t kTimeoutMs = 20000;
+// The same 60 s a socket operation that HttpDownloader waits. This was 20 s,
+// and on the X4 Pro Weather (a 4 KB geocoder answer a server returns in half a
+// second) and every HOOPS feed failed on it while XKCD and Check for Updates,
+// which wait 60 s, got through: a TLS handshake on this radio can outlast 20 s.
+// A dead host costs more now, but every caller polls Back and the sleep
+// refresh has its own deadline, so nothing waits on it unstoppably.
+constexpr uint32_t kTimeoutMs = 60000;
 constexpr unsigned long kPollMs = 50;
 
 }  // namespace

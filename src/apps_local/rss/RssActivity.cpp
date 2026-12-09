@@ -572,6 +572,10 @@ int RssActivity::refreshAll() {
   int answered = 0;
   const int count = static_cast<int>(feeds_.size());
   int failed = 0;
+  // The first few failures, with why, for the notice a refresh that read
+  // nothing ends on. A list that only said "NOTHING YET" hid a refresh that
+  // had failed nine times.
+  std::vector<std::string> why;
   for (int i = 0; i < count && !stopRefresh_; ++i) {
     if (headless_) {
       // Nothing is painted: the sleep screen is on the glass and stays there.
@@ -595,6 +599,7 @@ int RssActivity::refreshAll() {
     }
 
     rss::Feed& feed = feeds_[static_cast<size_t>(i)];
+    const uint32_t feedStarted = millis();
     FetchResult result = fetchFeed(feed.url, false, nullptr);
     if (!result.ok) {
       // Not read: a refresh stopped mid-feed leaves the mark it had, and a
@@ -602,6 +607,8 @@ int RssActivity::refreshAll() {
       if (!stopRefresh_) {
         feed.failed = true;
         ++failed;
+        if (why.size() < 3) why.push_back(feed.title + ": " +
+                                        rss::describeFailure(result.status, static_cast<int>((millis() - feedStarted) / 1000)));
       }
       continue;
     }
@@ -618,7 +625,19 @@ int RssActivity::refreshAll() {
           answered, count, failed, stopRefresh_ ? ", stopped" : "");
   adopt(fresh);
   if (answered > 0) writeStamp();
+  const bool stoppedByHand = stopRefresh_;
   stopRefresh_ = false;
+  // Asleep there is nobody to tell; a stop by hand is not a failure.
+  if (!headless_ && !stoppedByHand && answered == 0 && failed > 0) {
+    std::string message = rss::refreshFailureMessage(count, why, failed);
+#ifndef SIMULATOR
+    // A TLS read that cannot get memory looks like "no answer", so say how much
+    // the largest free block was when the refresh ended.
+    message += " Largest free block: " + std::to_string(static_cast<unsigned>(ESP.getMaxAllocHeap() / 1024)) + " KB.";
+#endif
+    showNotice("NO FEEDS READ", message.c_str(), true);
+    return answered;
+  }
   {
     RenderLock lock(*this);
     phase_ = Phase::List;

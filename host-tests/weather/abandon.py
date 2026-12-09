@@ -131,8 +131,12 @@ m = re.search(r"constexpr uint32_t kTimeoutMs = (\d+);", rss_fetch)
 check(bool(m), "RssFetch.cpp no longer states its timeout as kTimeoutMs")
 if m:
     check(
-        int(m.group(1)) <= 20000,
-        f"RssFetch's timeout is {m.group(1)} ms, past the 20 s this relies on",
+        int(m.group(1)) <= 60000,
+        # Was 20 s. It matches HttpDownloader's 60 s a socket operation because
+        # the 20 s path (Weather, HOOPS) failed on the X4 Pro while the 60 s
+        # paths (XKCD, Check for Updates) got through. Back stays live for the
+        # whole wait, so a longer bound costs a hung host time, not control.
+        f"RssFetch's timeout is {m.group(1)} ms, past the 60 s HttpDownloader waits",
     )
 
 print(f"{checks} checks, {failed} failed")
