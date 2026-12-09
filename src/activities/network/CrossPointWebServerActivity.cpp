@@ -65,6 +65,31 @@ void restartMdns(const char* hostname, const char* tag) {
   }
 }
 
+// The per-unit URL ("http://crossplay-4f88b7.local/") is wider than the column
+// beside the hotspot QR code, so it ran off the right edge of the panel; stock
+// "http://crosspoint.local/" fit. Break it where a reader would: after the
+// scheme first, then after the hostname's last hyphen (the hyphen stays on the
+// first line, so it still reads as part of the name). wrappedText's ellipsis is
+// the last resort, for a hostname neither break can fit.
+std::vector<std::string> fitUrlLines(const GfxRenderer& renderer, const int fontId, const std::string& url,
+                                     const int maxWidth) {
+  const auto fits = [&](const std::string& s) { return renderer.getTextWidth(fontId, s.c_str()) <= maxWidth; };
+  if (fits(url)) return {url};
+  const size_t scheme = url.find("://");
+  if (scheme != std::string::npos) {
+    const std::string head = url.substr(0, scheme + 3);
+    const std::string tail = url.substr(scheme + 3);
+    if (fits(tail)) return {head, tail};
+    const size_t dash = url.rfind('-');
+    if (dash != std::string::npos && dash > scheme + 3) {
+      const std::string first = url.substr(0, dash + 1);
+      const std::string second = url.substr(dash + 1);
+      if (fits(first) && fits(second)) return {first, second};
+    }
+  }
+  return renderer.wrappedText(fontId, url.c_str(), maxWidth, 2);
+}
+
 // 0..4 bars from RSSI (dBm), with 3 dBm hysteresis on currentBars to suppress flicker.
 int barsForRssi(int rssi, int currentBars) {
   static constexpr int RISE_DBM[] = {-85, -75, -65, -55};
@@ -554,11 +579,18 @@ void CrossPointWebServerActivity::renderServerRunning() const {
     const Rect qrBoundsUrl(metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
     QrUtils::drawQrCode(renderer, qrBoundsUrl, hostnameUrl);
 
-    // Show IP address as fallback
-    renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing, startY + 80,
-                      hostnameUrl.c_str());
-    renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing, startY + 100,
-                      ipUrl.c_str());
+    // Hostname URL beside the QR code (one or two lines, never past the edge),
+    // then the IP address as fallback 20 px below its last line, as before.
+    const int urlX = metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing;
+    const int urlWidth = pageWidth - urlX - metrics.contentSidePadding;
+    const auto urlLines = fitUrlLines(renderer, UI_10_FONT_ID, hostnameUrl, urlWidth);
+    int urlY = startY + 80 - (static_cast<int>(urlLines.size()) - 1) * height10 / 2;
+    for (size_t i = 0; i < urlLines.size(); ++i) {
+      if (i > 0) urlY += height10;
+      renderer.drawText(UI_10_FONT_ID, urlX, urlY, urlLines[i].c_str());
+    }
+    const std::string ipLine = renderer.truncatedText(SMALL_FONT_ID, ipUrl.c_str(), urlWidth);
+    renderer.drawText(SMALL_FONT_ID, urlX, urlY + 20, ipLine.c_str());
   } else {
     startY += metrics.verticalSpacing * 2;
 
