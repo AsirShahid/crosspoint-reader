@@ -138,6 +138,10 @@ class WallpapersActivity final : public Activity {
   void stopAddServer();          // and undo all four, in reverse
   void pollAddArrivals();        // has a wallpaper landed while the code was up?
   void computeWarning();
+  // One tap, or the one that arrived during the last repaint, replayed when
+  // the same screen is on the glass. Returns false when there is nothing safe
+  // to route yet.
+  bool takeTap(int& x, int& y);
   // Whether the pinned wallpaper can reach the sleep screen under the settings
   // as they are RIGHT NOW, and the one line that says so. Both read SETTINGS
   // live, because the two settings involved are changed elsewhere (Settings,
@@ -289,8 +293,23 @@ class WallpapersActivity final : public Activity {
   std::vector<std::string> chosen_;
   int activeIndex_ = -1;         // which name is pinned, or -1
   int builtInsMissing_ = 0;      // how many of the built-in set are not on the card
-  bool warningPending_ = false;  // the free-space walk, deferred until after the first paint
   bool painted_ = false;         // the panel has shown something at least once
+  // A tap that lands while the panel is repainting. The hit table is rebuilt
+  // during render(), so routing it then is unsafe; dropping it is what made a
+  // first tap on a slow e-ink refresh read as a dead button. Kept with the
+  // view/page/mode it was aimed at, and replayed only if none of them moved.
+  bool pendingTap_ = false;
+  int16_t pendingTapX_ = 0;
+  int16_t pendingTapY_ = 0;
+  uint32_t pendingTapAt_ = 0;
+  // pendingTap* and shown* are both "the frame on the glass", not view_/page_:
+  // see takeTap. -1 until the first paint, which matches nothing.
+  int pendingTapView_ = -1;
+  int pendingTapPage_ = -1;
+  bool pendingTapChoosing_ = false;
+  int shownView_ = -1;
+  int shownPage_ = -1;
+  bool shownChoosing_ = false;
   int page_ = 0;
   int fetchDone_ = 0;
   int fetchTotal_ = 0;

@@ -101,6 +101,9 @@ uint32_t sampleHashOf(HalFile& f, const uint64_t size) {
 // The selection marker's dimensions live in WallpapersScreens.cpp beside
 // kMarkerRoom, the clearance they have to fit inside.
 
+// The longest a tap that landed mid-repaint is held for the next frame.
+constexpr uint32_t kPendingTapMaxMs = 2500;
+
 // A page dot: a small square, filled for the current page.
 constexpr int16_t kDotSize = 12;
 constexpr int16_t kDotGap = 10;
@@ -169,18 +172,16 @@ void WallpapersActivity::onEnter() {
   loadSelection();
   const uint32_t tActive = millis();
   // The free-space probe is NOT here any more. HalStorage::freeBytes() walks the
-  // FAT cluster chain (SDCardManager::refreshFreeClusters: "seconds on a large
-  // card"), it is cached for 20s afterwards, and it was the only thing on this
-  // path that could take seconds -- which is exactly the shape Mario saw: ten
-  // seconds once, fast on every open inside the TTL, on an EMPTY card where no
-  // thumbnail work exists at all. Ten seconds of blank screen before the offer
-  // appears is the "reads as crashed" failure one layer earlier than the paint-
-  // before-block work, so the screen is painted first and the walk happens
-  // after, in loop(), with content already on the glass.
+  // FAT cluster chain ("seconds on a large card") and it was the only thing on
+  // this path that could take seconds -- ten seconds of blank screen before the
+  // offer appeared, which reads as a crash. Space is now asked for only when a
+  // write actually needs it: the add path uses the last answer, and a download
+  // asks before it starts.
   warning_.clear();
   selectedThisSession_ = false;
   choosing_ = false;
-  warningPending_ = true;
+  pendingTap_ = false;
+  shownView_ = -1;
   // Live, from the card. load() returning false means no file, which is
   // indistinguishable from a reader that was never paired and is treated as
   // exactly that -- liveState_ is left at its defaults, so every "is it set
@@ -199,7 +200,7 @@ void WallpapersActivity::onEnter() {
   liveJoining_ = false;
   for (LiveSenderRow& row : liveSenders_) row = LiveSenderRow{};
   refreshLiveLines();
-  LOG_INF("WALL", "onEnter %ums: fonts=%u sweep=%u scan=%u active=%u (free-space deferred)", tActive - tEnter,
+  LOG_INF("WALL", "onEnter %ums: fonts=%u sweep=%u scan=%u active=%u (no free-space walk)", tActive - tEnter,
           tFonts - tEnter, tSweep - tFonts, tScan - tSweep, tActive - tScan);
   // Open on the page holding the set wallpaper, so the border is on screen.
   cachedPage_ = -1;
@@ -371,6 +372,49 @@ const char* WallpapersActivity::currentSleepNote() {
   // the strip's own note line does.
   if (SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::NOTE) return nullptr;
   return wallpapers::reachHint(reach);
+}
+
+bool WallpapersActivity::takeTap(int& x, int& y) {
+  // What the finger saw is the last frame that reached the glass (shown*_),
+  // never view_/page_/choosing_: an action changes those the instant it runs,
+  // while the old frame is still on the panel, so a tap taken in that window
+  // is aimed at the OLD screen. Stamping it with the new state would replay it
+  // onto the new screen's buttons (a second tap on Delete landing on its
+  // confirm).
+  if (pendingTap_) {
+    if (!interactionsReady_) return false;
+    const bool sameScreen = pendingTapView_ == shownView_ && pendingTapPage_ == shownPage_ &&
+                            pendingTapChoosing_ == shownChoosing_;
+    const int px = pendingTapX_;
+    const int py = pendingTapY_;
+    pendingTap_ = false;
+    // A repaint is 0.3-2 s on this panel; a tap older than that was not
+    // waiting for this frame (a fetch or another screen ran in between).
+    if (!sameScreen || millis() - pendingTapAt_ > kPendingTapMaxMs) return false;
+    x = px;
+    y = py;
+    return true;
+  }
+
+  int tx = 0;
+  int ty = 0;
+  if (!mappedInput.wasScreenTapped(tx, ty)) return false;
+  if (!interactionsReady_) {
+    // The panel is between frames. Hold the tap for the frame that is coming,
+    // stamped with the frame it was aimed at, and replay it only if the next
+    // frame is the same screen (a marker that moved, not a new view or page).
+    pendingTap_ = true;
+    pendingTapX_ = static_cast<int16_t>(tx);
+    pendingTapY_ = static_cast<int16_t>(ty);
+    pendingTapView_ = shownView_;
+    pendingTapPage_ = shownPage_;
+    pendingTapChoosing_ = shownChoosing_;
+    pendingTapAt_ = millis();
+    return false;
+  }
+  x = tx;
+  y = ty;
+  return true;
 }
 
 void WallpapersActivity::computeWarning() {
@@ -700,15 +744,16 @@ void WallpapersActivity::toggleChosen(const int index) {
   }
 
   if (!commitSelection(want)) {
-    warningPending_ = true;
+    freeKnown_ = false;
     showNotice("COULD NOT CHANGE THE SET",
                "Your sleep screen is unchanged. The card may be full, or the file may be damaged.", "OK",
                wallpapersui::ActionDismiss);
     return;
   }
-  // The free number moved. Re-armed rather than re-walked: loop() runs it after
-  // the next paint is on the glass.
-  warningPending_ = true;
+  // The free number moved. Do not walk the FAT chain here: this is the input
+  // path, and on a large card that walk costs seconds in which every tap and
+  // Back press is lost. The next add or download checks space for itself.
+  freeKnown_ = false;
   requestUpdate();
 }
 
@@ -2161,9 +2206,9 @@ void WallpapersActivity::pollAddArrivals() {
   if (fresh >= 0) {
     const std::string file = names_[static_cast<size_t>(fresh)];
     if (!setWallpaper(fresh)) {
-      // NOT a hint on a strip this screen does not draw. warningPending_ feeds
-      // computeWarning(), which reaches the panel only through the GRID's hint
-      // band -- so on the Add screen a card that refused the copy looked
+      // NOT a hint on a strip this screen does not draw. It reaches the panel
+      // only through the GRID's hint band -- so on the Add screen a card that
+      // refused the copy looked
       // exactly like nothing having arrived, while the picture WAS on the card
       // and the sleep screen was not the one it names. Every other failure in
       // this file goes through showNotice and so does this one.
@@ -2426,20 +2471,6 @@ bool WallpapersActivity::unpackSet() {
 }
 
 void WallpapersActivity::loop() {
-  // The deferred free-space walk, once the panel already shows something.
-  // Guarded on painted_ rather than run straight from onEnter: rendering is
-  // notification-driven, so a blocking call in the same breath as
-  // requestUpdate() would run BEFORE the render task ever painted and the
-  // deferral would buy nothing (the #306 shape).
-  if (warningPending_ && painted_) {
-    warningPending_ = false;
-    const uint32_t t0 = millis();
-    computeWarning();
-    LOG_INF("WALL", "free-space probe took %ums", millis() - t0);
-    if (!warning_.empty()) requestUpdate();
-    return;
-  }
-
   // Started here rather than in the action handler: the fetch blocks for a
   // while and pumps input itself, which must not happen while a tap is still
   // being routed (the Trivia precedent, and the whole of the #306 family).
@@ -2449,10 +2480,10 @@ void WallpapersActivity::loop() {
     return;
   }
 
-  // Live's three network steps, all of them behind painted_ for the reason the
-  // free-space walk is: rendering is notification-driven, so a blocking call in
-  // the same breath as requestUpdate() runs BEFORE the render task paints, and
-  // the user waits on a radio in front of a blank panel.
+  // Live's three network steps, all of them behind painted_ because rendering
+  // is notification-driven: a blocking call in the same breath as
+  // requestUpdate() runs BEFORE the render task paints, and the user waits on
+  // a radio in front of a blank panel.
   if (painted_ && livePairQueued_) {
     livePairQueued_ = false;
     startLivePairing();
@@ -2527,6 +2558,8 @@ void WallpapersActivity::loop() {
   }
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    // Back wins over anything the finger left in the repaint queue.
+    pendingTap_ = false;
     // Back unwinds the hold branch one step at a time. From the confirm it goes
     // to the sheet, NOT to the grid: Back on a confirm means "not that", and
     // dropping the user two screens back would make them start the hold again
@@ -2616,6 +2649,9 @@ void WallpapersActivity::loop() {
   if (view_ == View::Preview) {
     int px = 0;
     int py = 0;
+    // Not takeTap: the preview never sets interactionsReady_ (it has no hit
+    // table), so the queue would hold this tap forever and the only way out
+    // would be Back.
     if (!mappedInput.wasScreenTapped(px, py)) return;
     view_ = View::Sheet;
     interactionsReady_ = false;
@@ -2631,7 +2667,7 @@ void WallpapersActivity::loop() {
       view_ == View::Phone || view_ == View::Live || view_ == View::Add) {
     int ax = 0;
     int ay = 0;
-    if (!mappedInput.wasScreenTapped(ax, ay) || !interactionsReady_) return;
+    if (!takeTap(ax, ay)) return;
     fui::InputSnapshot input{};
     input.touchReleased = true;
     input.touchX = static_cast<int16_t>(ax);
@@ -2763,7 +2799,7 @@ void WallpapersActivity::loop() {
 
   int tapX = 0;
   int tapY = 0;
-  if (!mappedInput.wasScreenTapped(tapX, tapY) || !interactionsReady_) return;
+  if (!takeTap(tapX, tapY)) return;
 
   // The header chip is the only hit region the grid registers; everything below
   // it is geometry. Routed FIRST so a tap on the band cannot fall through to a
@@ -2906,10 +2942,10 @@ void WallpapersActivity::loop() {
   // untouched on every one of those paths, so the honest report is that the
   // sleep screen did not change.
   //
-  // The free-space walk is re-armed rather than run here: it can take seconds
-  // on a large card and this is the input path (rendering-is-notification-
-  // driven). loop() runs it after the notice is on the glass.
-  warningPending_ = true;
+  // No free-space walk here: it can take seconds on a large card and this is
+  // the input path. The notice says the file may be full; a later add checks
+  // the actual number.
+  freeKnown_ = false;
   showNotice("COULD NOT SET IT",
              "The wallpaper was not saved and your sleep screen is unchanged. The card may be full, or the file may be "
              "damaged.",
@@ -2919,6 +2955,10 @@ void WallpapersActivity::loop() {
 void WallpapersActivity::render(RenderLock&&) {
   const uint32_t tPaint = millis();
   clampPage();
+  // The screen this frame draws, stamped on the tap queue once it is up.
+  const int paintingView = static_cast<int>(view_);
+  const int paintingPage = page_;
+  const bool paintingChoosing = choosing_;
   // Before anything toybox: the preview draws no chrome and takes no theme.
   if (view_ == View::Preview) {
     renderPreview();
@@ -3168,6 +3208,9 @@ void WallpapersActivity::render(RenderLock&&) {
     drawGrid(geom);
   }
 
+  shownView_ = paintingView;
+  shownPage_ = paintingPage;
+  shownChoosing_ = paintingChoosing;
   interactionsReady_ = true;
   toybox::reportOverflow(interactions_, "Wallpapers");
 
