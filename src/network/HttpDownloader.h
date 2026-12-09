@@ -95,6 +95,15 @@ class HttpDownloader {
   static bool fetchUrl(const std::string& url, const DataCallback& onData, const FetchOptions& options);
 
   /**
+   * fetchUrl for a caller that blocks its task and must still be cancellable:
+   * `pump` is called about every 50 ms through connect, headers and body (so
+   * the caller can poll input), and a true *cancelFlag ends the request with
+   * ABORTED. Returns OK, ABORTED, or another DownloadError.
+   */
+  static DownloadError fetchUrlAbortable(const std::string& url, const DataCallback& onData,
+                                         const ProgressCallback& pump, const bool* cancelFlag);
+
+  /**
    * POST an application/x-www-form-urlencoded body (e.g. an OAuth token
    * request) and collect the response body (any status) into outResponse,
    * capped at a few KB. Returns true when the response status is 2xx.

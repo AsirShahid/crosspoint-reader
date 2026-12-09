@@ -323,6 +323,8 @@ const char* otaErrorName(const int otaUpdaterError) {
       return "wrong_device";
     case OtaUpdater::TOO_LARGE_ERROR:
       return "too_large";
+    case OtaUpdater::CANCELLED_ERROR:
+      return "cancelled";
   }
   return "unknown";
 }

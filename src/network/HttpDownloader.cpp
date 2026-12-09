@@ -208,6 +208,16 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
   return runGetSecure(url, username, password, headers, sink) == OK;
 }
 
+HttpDownloader::DownloadError HttpDownloader::fetchUrlAbortable(const std::string& url, const DataCallback& onData,
+                                                                const ProgressCallback& pump,
+                                                                const bool* cancelFlag) {
+  LOG_DBG("HTTP", "Fetching (cancellable): %s", url.c_str());
+  freeink::FetchSink sink;
+  sink.write = onData;
+  sink.progress = pump;
+  return runGetSecure(url, "", "", {}, sink, cancelFlag);
+}
+
 bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData, const FetchOptions& options) {
   // OPDS fetches need what fetchResumable withholds: the final HTTP status
   // and a 401 body (auth documents are served as 401 bodies). Direct GET with

@@ -384,17 +384,20 @@ void testIsOwnHost() {
   check(!devreport::isOwnHost(nullptr), "null is not ours");
 }
 
-// The update check asks the site first and GitHub second (ReleaseSources.h):
-// the first source is one the device reports to, so a check counts it on the
-// board; the second is not, and is the fallback that keeps OTA alive.
+// The update check asks this fork's GitHub releases and nothing else
+// (ReleaseSources.h). After the CrossPlay merge it asked CrossPlay's site and
+// repo, whose v1.16.x is older than every -ble build, so no unit could ever
+// see this fork's updates. No source may point at ma-r-s again.
 void testReleaseSources() {
-  check(release_sources::kCount == 2, "two sources: the site, then github");
-  check(devreport::reportsTo(true, release_sources::kUrls[0]), "the first source is ours: the check is counted");
-  check(!devreport::reportsTo(true, release_sources::kUrls[1]),
-        "the second source is not: the fallback reports nothing");
-  check(std::string(release_sources::kUrls[0]) == "https://crossplay.ma-r-s.com/api/latest", "the site's /api/latest");
-  check(std::string(release_sources::kUrls[1]) == "https://api.github.com/repos/ma-r-s/crossplay/releases/latest",
-        "github's releases/latest, exactly what the check asked before");
+  check(release_sources::kCount >= 1, "at least one release source");
+  check(std::string(release_sources::kUrls[0]) ==
+            "https://api.github.com/repos/AsirShahid/crosspoint-reader/releases/latest",
+        "the first source is this fork's releases/latest");
+  for (int i = 0; i < release_sources::kCount; ++i) {
+    const std::string url = release_sources::kUrls[i];
+    check(url.find("ma-r-s") == std::string::npos, "no release source points at CrossPlay (ma-r-s)");
+    check(url.find("AsirShahid/crosspoint-reader") != std::string::npos, "every release source is this fork's");
+  }
 }
 
 void testReportsTo() {

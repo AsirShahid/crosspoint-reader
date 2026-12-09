@@ -49,8 +49,12 @@ ParsedVersion parseVersion(const char* version) {
 }
 }  // namespace
 
-OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
+OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate(CancelCheck shouldCancel, void* cancelCtx) {
   LOG_DBG("OTA", "Checking for update (current: %s)", CROSSPOINT_VERSION);
+  // Set by the pump below when shouldCancel says so; also the flag the fetch
+  // polls, so Back ends a request that is still connecting or waiting on
+  // headers, not only one that is streaming a body.
+  bool cancelled = false;
 
   // Stream the ~32KB release JSON straight into the parser as it arrives.
   // Buffering the whole body in a std::string would add a growing allocation
@@ -88,10 +92,21 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
     }
     ReleaseJsonParser& parser = *parserPtr;
     parser.setFirmwareAssetName(CROSSPOINT_RELEASE_ASSET);
-    const bool ok = HttpDownloader::fetchUrl(source, [&parser](const uint8_t* data, size_t len) {
-      parser.feed(reinterpret_cast<const char*>(data), len);
-      return true;
-    });
+    const auto pump = [&](size_t, size_t) {
+      if (shouldCancel && shouldCancel(cancelCtx)) cancelled = true;
+    };
+    const HttpDownloader::DownloadError fetchResult = HttpDownloader::fetchUrlAbortable(
+        source,
+        [&parser](const uint8_t* data, size_t len) {
+          parser.feed(reinterpret_cast<const char*>(data), len);
+          return true;
+        },
+        pump, &cancelled);
+    const bool ok = fetchResult == HttpDownloader::OK;
+    if (cancelled || fetchResult == HttpDownloader::ABORTED) {
+      LOG_INF("OTA", "Release check cancelled");
+      return CANCELLED_ERROR;
+    }
     if (!ok) {
       LOG_INF("OTA", "Release check via %s failed; next source", source);
       continue;

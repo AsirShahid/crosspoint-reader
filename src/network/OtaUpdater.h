@@ -12,6 +12,9 @@ class OtaUpdater {
 
  public:
   using ProgressCallback = void (*)(void* ctx);
+  // Polled about every 50 ms while the release check waits on the network;
+  // return true to abandon the check.
+  using CancelCheck = bool (*)(void* ctx);
 
   enum OtaUpdaterError {
     OK = 0,
@@ -23,6 +26,7 @@ class OtaUpdater {
     OOM_ERROR,
     WRONG_DEVICE_ERROR,
     TOO_LARGE_ERROR,
+    CANCELLED_ERROR,
   };
 
   size_t getProcessedSize() const { return processedSize; }
@@ -32,6 +36,6 @@ class OtaUpdater {
   OtaUpdater() = default;
   bool isUpdateNewer() const;
   const std::string& getLatestVersion() const;
-  OtaUpdaterError checkForUpdate();
+  OtaUpdaterError checkForUpdate(CancelCheck shouldCancel = nullptr, void* cancelCtx = nullptr);
   OtaUpdaterError installUpdate(ProgressCallback onProgress = nullptr, void* ctx = nullptr);
 };

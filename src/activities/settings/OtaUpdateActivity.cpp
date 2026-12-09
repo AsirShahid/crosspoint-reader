@@ -28,7 +28,26 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
   }
   requestUpdateAndWait();
 
-  const auto res = updater.checkForUpdate();
+  // The check blocks this task on the network, so loop() never sees a button
+  // until it returns, and a request that hangs held the screen with no way
+  // out. Poll Back from the fetch's own abort poll instead (same pattern as
+  // XkcdActivity::runPackDownload; nothing else pumps input while this runs).
+  cancelCheck = false;
+  const auto res = updater.checkForUpdate(
+      [](void* ctx) {
+        auto* self = static_cast<OtaUpdateActivity*>(ctx);
+        self->mappedInput.update();
+        if (self->mappedInput.wasReleased(MappedInputManager::Button::Back) || self->mappedInput.wasHomeGesture()) {
+          self->cancelCheck = true;
+        }
+        return self->cancelCheck;
+      },
+      this);
+  if (res == OtaUpdater::CANCELLED_ERROR) {
+    LOG_DBG("OTA", "Update check cancelled with Back");
+    finish();
+    return;
+  }
   // NO_UPDATE here means the release carries no firmware asset for this board
   // (expected until per-board assets are published) — not a failure.
   if (res == OtaUpdater::NO_UPDATE) {
@@ -128,6 +147,8 @@ void OtaUpdateActivity::render(RenderLock&&) {
 
   if (state == CHECKING_FOR_UPDATE) {
     renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_CHECKING_UPDATE));
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   } else if (state == WAITING_CONFIRMATION) {
     // Version info sits in the upper part of the screen so the centered
     // Cancel/Update popup doesn't cover it (same layout as ConfirmationActivity).

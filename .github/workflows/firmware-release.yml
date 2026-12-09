@@ -13,9 +13,10 @@ name: Firmware and Relay
 # --ref <branch> to build that branch.
 #
 # Release asset names are load-bearing: the reader's Check for Updates asks
-# releases/latest for `crosspoint-<tag>-x4pro.bin` (OtaUpdater.cpp computes the
-# suffix from the board tag). A release marked Latest without that asset makes
-# every reader report "no update".
+# releases/latest for the literal `firmware.bin` (CROSSPOINT_RELEASE_ASSET in
+# FirmwareBoardTag.h). `crosspoint-<tag>-x4pro.bin` is published too, for the
+# units flashed before the CrossPlay merge. A release marked Latest without
+# firmware.bin makes every reader report "no update".
 
 on:
   workflow_dispatch:
@@ -154,6 +155,10 @@ jobs:
         run: |
           env_dir=".pio/build/${{ inputs.env || 'x4pro-gh_release' }}"
           cp "$env_dir/firmware.bin" "crosspoint-${{ needs.version.outputs.version }}-x4pro.bin"
+          # The CrossPlay-based updater asks releases/latest for the literal
+          # name firmware.bin (FirmwareBoardTag.h, CROSSPOINT_RELEASE_ASSET for
+          # x4pro). A release without it makes every unit say "no update".
+          cp "$env_dir/firmware.bin" firmware.bin
 
       # The full image writes bootloader, partition table and app: the way back
       # from a device whose partition table predates the 7.94MB app slots.
@@ -166,7 +171,7 @@ jobs:
             "crosspoint-${{ needs.version.outputs.version }}-x4pro-full.bin"
 
       - name: Checksums
-        run: sha256sum crosspoint-${{ needs.version.outputs.version }}-x4pro*.bin | tee SHA256SUMS
+        run: sha256sum crosspoint-${{ needs.version.outputs.version }}-x4pro*.bin firmware.bin | tee SHA256SUMS
 
       - uses: actions/upload-artifact@v4
         with:
@@ -174,6 +179,7 @@ jobs:
           path: |
             crosspoint-${{ needs.version.outputs.version }}-x4pro.bin
             crosspoint-${{ needs.version.outputs.version }}-x4pro-full.bin
+            firmware.bin
             SHA256SUMS
           if-no-files-found: error
           retention-days: 14
@@ -271,6 +277,7 @@ jobs:
         run: |
           ls -l dist
           test -f "dist/crosspoint-${TAG}-x4pro.bin" || { echo "OTA image missing"; exit 1; }
+          test -f "dist/firmware.bin" || { echo "firmware.bin (the name the updater asks for) missing"; exit 1; }
           body="${NOTES:-Firmware ${TAG} for the Xteink X4 Pro, built by GitHub Actions.}"
           gh release create "$TAG" dist/* \
             --target "$GITHUB_SHA" \

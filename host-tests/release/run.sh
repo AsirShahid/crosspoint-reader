@@ -1436,5 +1436,29 @@ else
   ok
 fi
 
+# --- Check for Updates must reach THIS fork's releases, and Back must work -----
+# The CrossPlay merge left the updater asking CrossPlay's site and repo for
+# firmware.bin (v1.16.x, older than every -ble build) while this fork's
+# workflow published only crosspoint-<tag>-x4pro.bin: units said "no update"
+# for good, and a hung request held the screen with Back dead. Pin all three.
+FWF="$ROOT/.github/workflows/firmware-release.yml"
+if grep -qE 'cp +"\$env_dir/firmware\.bin" +firmware\.bin' "$FWF" && grep -q 'test -f "dist/firmware.bin"' "$FWF"; then
+  ok
+else
+  bad "firmware-release.yml does not publish firmware.bin, the name the x4pro updater asks for (CROSSPOINT_RELEASE_ASSET)"
+fi
+if sed 's#//.*##' "$ROOT/src/network/ReleaseSources.h" | grep -q 'ma-r-s'; then
+  bad "ReleaseSources.h points the update check at CrossPlay (ma-r-s), whose releases are older than every -ble build"
+else
+  ok
+fi
+if grep -q 'checkForUpdate(\s*$\|checkForUpdate([^)]' "$ROOT/src/activities/settings/OtaUpdateActivity.cpp" \
+   && grep -q 'CANCELLED_ERROR' "$ROOT/src/activities/settings/OtaUpdateActivity.cpp" \
+   && grep -q 'fetchUrlAbortable' "$ROOT/src/network/OtaUpdater.cpp"; then
+  ok
+else
+  bad "the update check is not cancellable: Back is dead while it waits on the network"
+fi
+
 echo "$checks checks, $failed failed"
 [ "$failed" -eq 0 ]
