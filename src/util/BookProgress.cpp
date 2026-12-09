@@ -36,6 +36,12 @@ int loadBookProgress(const std::string& path) {
     if (epub->getSpineItemsCount() <= 0 || epub->getBookSize() == 0) return -1;
     if (spine == epub->getSpineItemsCount()) return 100;
     if (spine > epub->getSpineItemsCount()) return -1;
+    // The last page of the book is 100, as the XTC reader's (page + 1) / pages
+    // already has it. Without this the home card of a finished book read 99:
+    // the fraction is page / total, so the final page (index total - 1) stops a
+    // page short of the end of the last chapter, and a long book's last chapter
+    // is a fraction of a percent of it.
+    if (spine == epub->getSpineItemsCount() - 1 && total > 0 && page != UINT16_MAX && page + 1 >= total) return 100;
     const float fraction = total > 0 && page != UINT16_MAX ? std::clamp(float(page) / total, 0.0f, 1.0f) : 0;
     return std::clamp(static_cast<int>(epub->calculateProgress(spine, fraction) * 100 + 0.5f), 0, 100);
   }

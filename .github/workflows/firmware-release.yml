@@ -260,7 +260,11 @@ jobs:
 
   publish:
     needs: [version, firmware, apk]
-    if: ${{ needs.version.outputs.publish == 'true' }}
+    # The firmware does not depend on the Relay APK, and Maven Central rate
+    # limits (HTTP 429 while resolving Kotlin) have already failed this job
+    # once and blocked a firmware release that was ready. Publish when the
+    # firmware is good; the missing APK is reported, not fatal.
+    if: ${{ always() && needs.version.outputs.publish == 'true' && needs.firmware.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -276,6 +280,9 @@ jobs:
           NOTES: ${{ inputs.notes }}
         run: |
           ls -l dist
+          if [ ! -f "dist/crosspoint-relay-"*".apk" ] 2>/dev/null; then
+            echo "::warning::No Relay APK in this release: the apk job ${{ needs.apk.result }} (Maven 429s are transient)."
+          fi
           test -f "dist/crosspoint-${TAG}-x4pro.bin" || { echo "OTA image missing"; exit 1; }
           test -f "dist/firmware.bin" || { echo "firmware.bin (the name the updater asks for) missing"; exit 1; }
           body="${NOTES:-Firmware ${TAG} for the Xteink X4 Pro, built by GitHub Actions.}"
