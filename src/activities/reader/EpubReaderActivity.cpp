@@ -2083,6 +2083,9 @@ void EpubReaderActivity::renderBook() {
     }
   }
 
+  // FORK CHANGE: popups and the toolbar chrome below are painted over the page just shown and give way back to
+  // it, so they keep reader refresh; otherwise the first of them after an anti-aliased page is a full flash.
+  const ReaderUtils::ReaderRefreshScope overPage;
   showPendingSyncSaveError();
 
   if (pendingScreenshot) {
@@ -2784,6 +2787,9 @@ void EpubReaderActivity::discardOverlayPage() {
 // the chrome answers taps and buttons the moment it is visible instead of only
 // after a blocking displayBuffer() returns. Caller must hold the RenderLock.
 void EpubReaderActivity::pushOverlayRefresh() {
+  // FORK CHANGE: chrome over the page; see ReaderUtils::ReaderRefreshScope. The driver reads the flag when the
+  // refresh starts, so a deferred refresh may outlive the scope.
+  const ReaderUtils::ReaderRefreshScope overPage;
   if (renderer.supportsAsyncRefresh()) {
     renderer.displayBufferAsync(HalDisplay::FAST_REFRESH);
     overlayRefreshPending = true;
@@ -3414,7 +3420,8 @@ void EpubReaderActivity::activateMoreRow(int row) {
       SETTINGS.frontlightOn = lightOn ? 1 : 0;
       SETTINGS.saveToFile();
       {
-        RenderLock lock;  // the render task shares the framebuffer
+        RenderLock lock;                                 // the render task shares the framebuffer
+        const ReaderUtils::ReaderRefreshScope overPage;  // FORK CHANGE: chrome over the page
         renderOverlay();
         renderer.displayBuffer(HalDisplay::FAST_REFRESH);
       }

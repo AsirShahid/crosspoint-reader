@@ -6,6 +6,7 @@
 #include <HalTiltSensor.h>
 #include <Logging.h>
 
+#include <atomic>
 #include <cctype>
 #include <string_view>
 
@@ -220,9 +221,21 @@ inline void displayBaseWithRefreshCycle(const GfxRenderer& renderer, int& pagesU
 }
 
 // Book page presentation: lets the panel use its reading waveform.
+// FORK CHANGE: also wraps what is painted over a book page and goes back to it (toolbar menu, popups, the
+// selection screen). The X4-family drivers turn the first fast B/W paint after an anti-aliased page into a
+// full-screen clean refresh unless reader refresh is on; inside this scope that paint stays fast. Leaving the
+// book (home, library, settings) still gets the clean refresh. Nesting-safe: only the outermost scope switches.
+inline std::atomic<int>& readerRefreshDepth() {
+  static std::atomic<int> depth{0};
+  return depth;
+}
 struct ReaderRefreshScope {
-  ReaderRefreshScope() { display.setReaderRefresh(true); }
-  ~ReaderRefreshScope() { display.setReaderRefresh(false); }
+  ReaderRefreshScope() {
+    if (readerRefreshDepth().fetch_add(1) == 0) display.setReaderRefresh(true);
+  }
+  ~ReaderRefreshScope() {
+    if (readerRefreshDepth().fetch_sub(1) == 1) display.setReaderRefresh(false);
+  }
   ReaderRefreshScope(const ReaderRefreshScope&) = delete;
   ReaderRefreshScope& operator=(const ReaderRefreshScope&) = delete;
 };

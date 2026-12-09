@@ -264,6 +264,8 @@ void EpubReaderMenuActivity::drawChrome() {
 }
 
 void EpubReaderMenuActivity::render(RenderLock&& lock) {
+  // FORK CHANGE: the list menu opens over a book page and closes back to it; see ReaderUtils::ReaderRefreshScope.
+  const ReaderUtils::ReaderRefreshScope overPage;
   if (optionPopup.processRender(renderer, mappedInput)) return;
 
   UiListActivity::render(std::move(lock));

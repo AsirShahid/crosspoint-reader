@@ -15,6 +15,7 @@
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
+#include "ReaderUtils.h"
 #include "activities/ActivityResult.h"
 #include "clippings/ClippingText.h"
 #include "clippings/SelectionGeometry.h"
@@ -872,6 +873,9 @@ void ClipSelectionActivity::drawSelection() const {
 }
 
 void ClipSelectionActivity::render(RenderLock&&) {
+  // FORK CHANGE: the selection is drawn over the book page it returns to; see ReaderUtils::ReaderRefreshScope.
+  // Without it the first frame after an anti-aliased page is a full flash.
+  const ReaderUtils::ReaderRefreshScope overPage;
   if (actionPopup.processRender(renderer, mappedInput)) {
     lastRenderedPageOffset = -1;
     return;
