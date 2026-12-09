@@ -10,6 +10,9 @@
 #define MAX_LOG_LINES 16
 
 static uint32_t droppedLogLines = 0;
+static LogSink logSink = nullptr;
+
+void logSetSink(LogSink sink) { logSink = sink; }
 
 // Simple ring buffer log, useful for error reporting when we encounter a crash
 RTC_NOINIT_ATTR char logMessages[MAX_LOG_LINES][MAX_ENTRY_LEN];
@@ -94,6 +97,7 @@ void logPrintf(const char* level, const char* origin, const char* format, ...) {
 #endif
 #endif
   addToLogRingBuffer(buf);
+  if (logSink != nullptr) logSink(buf);
 }
 
 uint32_t getDroppedLogLines() { return droppedLogLines; }

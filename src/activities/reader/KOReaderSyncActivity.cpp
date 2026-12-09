@@ -30,6 +30,7 @@
 #include "network/WifiPowerSaveGuard.h"
 #include "sync/BleSyncLink.h"
 #include "sync/SyncEngine.h"
+#include "util/DeviceLog.h"
 #include "util/PluginEvents.h"
 #include "util/PluginHttp.h"
 
@@ -484,6 +485,8 @@ void KOReaderSyncActivity::performUpload() {
     std::optional<WifiPowerSaveGuard> psGuard;
     if (!bluetoothActive) psGuard.emplace();
     result = syncEngine::push(progress);
+    // FORK: the device log goes up with the sync, success or not (over Wi-Fi only).
+    if (!bluetoothActive) devicelog::uploadIfOnline();
   }
 
   // Drop the radio while user reads the result; full teardown happens at silent reboot.

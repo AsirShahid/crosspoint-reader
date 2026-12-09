@@ -23,6 +23,7 @@
 #include "fontIds.h"
 #include "network/HttpDownloader.h"
 #include "sync/BleSyncLink.h"
+#include "util/DeviceLog.h"
 #include "util/UrlUtils.h"
 
 namespace {
@@ -72,6 +73,9 @@ void BookSyncActivity::onExit() {
   if (bluetoothActive) {
     bleSyncLink::close();
     bluetoothActive = false;
+  } else if (state == State::FAILED) {
+    // A failed run is the one most worth reading; DONE already sent its log.
+    devicelog::uploadIfOnline();
   }
   // Not if Developer Mode raised it: WiFi.disconnect() is unambiguous -- the
   // radio is off for everyone, including a connection this screen did not make.
@@ -469,6 +473,8 @@ void BookSyncActivity::finishSync() {
   doneAt = millis();
   statusMessage = tr(STR_SYNC_BOOKS_DONE);
   LOG_INF(TAG, "Sync finished: %u downloaded, %u failed", (unsigned)downloaded, (unsigned)failed);
+  // FORK: the device log goes up with the sync (over Wi-Fi only; a no-op over Bluetooth).
+  if (!bluetoothActive) devicelog::uploadIfOnline();
   requestUpdate();
 }
 

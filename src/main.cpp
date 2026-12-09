@@ -124,6 +124,7 @@ static constexpr uint64_t kTimerWakeMicros = static_cast<uint64_t>(CROSSPLAY_TIM
 #include "sync/SyncEngine.h"
 #include "util/ButtonComboInput.h"
 #include "util/ButtonNavigator.h"
+#include "util/DeviceLog.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenshotUtil.h"
 #include "util/SidePairInput.h"
@@ -919,6 +920,11 @@ void enterDeepSleep(bool fromTimeout = false, bool unattended = false) {
   // has nobody who will open an app before the next attended sleep anyway.
   if (!unattended) refreshAppsOnSleep(bluetoothStopped);
 
+  // FORK: send the log while the radio is still up from the syncs above (a no-op over Bluetooth
+  // or offline), then make sure what is left reaches the card before the chip resets.
+  devicelog::uploadIfOnline();
+  devicelog::flush();
+
   // Tear down WiFi so the modem power domain isn't held alive across deep sleep.
   // Wake from deep sleep is effectively a chip reset, so no state needs to survive.
   if (WiFi.getMode() != WIFI_MODE_NULL) {
@@ -1136,6 +1142,8 @@ void setup() {
   // silently vanished until a store write happened to run first. Create it at
   // mount, idempotently, so no writer depends on which save ran first.
   Storage.mkdir("/.crosspoint");
+  // FORK: the device log (util/DeviceLog.h). Early, so the BOOT line and the lines after it are kept.
+  devicelog::begin();
 
   // Prices the sleep we just came out of, if there was one. Reads the gauge,
   // appends a line, clears the mark; silent when there is nothing to price.
@@ -1669,6 +1677,16 @@ void loop() {
 
   devmode::update();
 
+  // FORK: keep the device log on the card without ever writing while someone is touching the
+  // screen. Syncs and sleep flush it as well.
+  {
+    static unsigned long lastLogFlush = 0;
+    if (devicelog::pending() >= 8192 && millis() - lastInputTime > 2500 && millis() - lastLogFlush > 30000) {
+      lastLogFlush = millis();
+      devicelog::flush();
+    }
+  }
+
 #if CROSSPOINT_DEV_SERIAL_BRIDGE
   // Dev builds route all serial commands (screenshot included) through the
   // bridge on the board's own transport, so exactly one reader owns the
@@ -1953,6 +1971,11 @@ void loop() {
   const unsigned long activityStartTime = millis();
   activityManager.loop();
   const unsigned long activityDuration = millis() - activityStartTime;
+  // FORK: a loop pass this long is a pause the user feels in every button and touch, because input
+  // is only read at the top of the pass. Named so the device log says which screen did it.
+  if (activityDuration >= 250) {
+    LOG_INF("LAG", "%s blocked the loop for %lu ms", activityManager.currentActivityName(), activityDuration);
+  }
   // Time blocked in the activity (e.g. a synchronous download) is not idle
   // time, so it is not counted toward auto-sleep.
   lastActivityTime += activityDuration;

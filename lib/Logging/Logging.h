@@ -54,6 +54,12 @@ uint32_t getDroppedLogLines();
 
 void logPrintf(const char* level, const char* origin, const char* format, ...);
 
+// A second place every formatted line goes, after the RTC ring (src/util/DeviceLog.cpp
+// keeps them for the SD card and the server). Called on whatever task logged, so it
+// must be short and must not log.
+typedef void (*LogSink)(const char* line);
+void logSetSink(LogSink sink);
+
 #ifdef ENABLE_SERIAL_LOG
 #if LOG_LEVEL >= 0
 #define LOG_ERR(origin, format, ...) logPrintf("ERR", origin, format "\n", ##__VA_ARGS__)
