@@ -215,6 +215,7 @@ void HackerNewsActivity::request(const Pending what, const char* busyMessage) {
   if (what == Pending::None) return;
   {
     RenderLock lock(*this);
+    if (phase_ != Phase::Busy) phaseBeforeBusy_ = phase_;
     phase_ = Phase::Busy;
     busyMessage_ = busyMessage;
     pending_ = what;
@@ -261,6 +262,19 @@ void HackerNewsActivity::loop() {
         break;
       case Pending::None:
         break;
+    }
+    if (cancelFetch_) {
+      // Back during the fetch is a request to stop, not a failure to report.
+      // The screen it was asked from comes back as it was: the list, or the
+      // article whose thread was being fetched. The press that did it was read
+      // by pumpBack(), so the release must not also walk out of the app.
+      cancelFetch_ = false;
+      backPressSeen_ = false;
+      LOG_INF("HN", "fetch stopped with Back");
+      RenderLock lock(*this);
+      phase_ = phaseBeforeBusy_ == Phase::Busy ? Phase::List : phaseBeforeBusy_;
+      requestUpdate();
+      return;
     }
     if (!ok && phase_ == Phase::Busy) {
       if (what == Pending::FrontPage && !stories_.empty()) {
@@ -469,14 +483,27 @@ const hn::Story* HackerNewsActivity::currentStory() const {
   return &stories_[static_cast<size_t>(selected_)];
 }
 
+void HackerNewsActivity::pumpBack() {
+  // A sleep refresh has no input to read and nobody to cancel it.
+  if (headless_) return;
+  mappedInput.update();
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back) || mappedInput.wasHomeGesture()) {
+    cancelFetch_ = true;
+  }
+}
+
 bool HackerNewsActivity::fetchFrontPage() {
   // The mirror first: it agrees to the 2 KB TLS records this radio can afford,
   // where Algolia sends 16 KB ones and the app answered "Could not reach Hacker
   // News" with the same address working from a laptop. Its file is Algolia's
   // answer byte for byte, so the one parser reads both. Any trouble with it --
   // down, stale-empty, unparseable -- falls through to Algolia itself.
+  const auto pump = [this](size_t, size_t) { pumpBack(); };
+  const auto download = [&](const char* url) {
+    return HttpDownloader::downloadToFile(url, kFrontPageTmp, pump, &cancelFetch_) == HttpDownloader::OK;
+  };
   bool parsed = false;
-  if (HttpDownloader::downloadToFile(hn::kMirrorFrontUrl, kFrontPageTmp) == HttpDownloader::OK) {
+  if (download(hn::kMirrorFrontUrl)) {
     parsed = parseFrontPage(kFrontPageTmp);
     if (!parsed) LOG_ERR("HN", "mirror front page did not parse");
   } else {
@@ -484,7 +511,8 @@ bool HackerNewsActivity::fetchFrontPage() {
   }
   if (!parsed) {
     Storage.remove(kFrontPageTmp);
-    if (HttpDownloader::downloadToFile(kFrontPageUrl, kFrontPageTmp) != HttpDownloader::OK) {
+    if (cancelFetch_) return false;
+    if (!download(kFrontPageUrl)) {
       LOG_ERR("HN", "front page fetch failed");
       Storage.remove(kFrontPageTmp);
       return false;
@@ -603,7 +631,8 @@ HackerNewsActivity::Extract HackerNewsActivity::extractArticle(const hn::Story& 
   const auto pull = [&](const std::string& url) {
     response.clear();
     bool overLimit = false;
-    const bool ok = HttpDownloader::fetchUrl(url, [&](const uint8_t* data, const size_t len) {
+    const auto pump = [this](size_t, size_t) { pumpBack(); };
+    const bool ok = HttpDownloader::fetchUrlAbortable(url, [&](const uint8_t* data, const size_t len) {
       // Asked as each chunk lands, so a slow page cannot carry a sleep refresh
       // past its budget by more than one chunk's wait.
       if (headless && static_cast<int32_t>(millis() - deadline) >= 0) {
@@ -616,8 +645,8 @@ HackerNewsActivity::Extract HackerNewsActivity::extractArticle(const hn::Story& 
       }
       response.append(reinterpret_cast<const char*>(data), len);
       return true;
-    });
-    return !late && (ok || overLimit);
+    }, pump, &cancelFetch_, "", "") == HttpDownloader::OK;
+    return !late && !cancelFetch_ && (ok || overLimit);
   };
 
   // The mirror already holds the extractor's answer for the front page's
@@ -627,7 +656,7 @@ HackerNewsActivity::Extract HackerNewsActivity::extractArticle(const hn::Story& 
   // extractor, which is what every article used to cost.
   bool got = false;
   if (story.id != 0) got = pull(hn::mirrorArticleUrl(story.id));
-  if (late) return Extract::Failed;
+  if (late || cancelFetch_) return Extract::Failed;
   if (!got) {
     std::string url = hn::kExtractorPrefix;
     url += story.url;
@@ -703,6 +732,18 @@ bool HackerNewsActivity::fetchArticle() {
   const hn::Story* story = currentStory();
   if (story == nullptr) return false;
 
+  // What the reader holds now, put back if Back stops this fetch while an
+  // article or thread is still on screen (a switch from comments to the article).
+  const std::string keptUrl = readerUrl_;
+  const bool keptSaved = readingSaved_;
+  const bool keptAvailable = articleAvailable_;
+  const auto restoreIfStopped = [&]() {
+    if (!cancelFetch_) return;
+    readerUrl_ = keptUrl;
+    readingSaved_ = keptSaved;
+    articleAvailable_ = keptAvailable;
+  };
+
   articleAvailable_ = false;
   // The library's key. Held from the fetch rather than derived later, because
   // by the time the reader asks whether this article is saved the story it came
@@ -713,7 +754,9 @@ bool HackerNewsActivity::fetchArticle() {
   // A story that is its own text (Ask HN, Show HN with a body) has no article
   // to fetch and no link to judge. Its words live with its comments.
   if (story->url.empty()) {
-    return fetchComments();
+    const bool ok = fetchComments();
+    restoreIfStopped();
+    return ok;
   }
 
   // The free half of the gate. A PDF or a page that is only JavaScript cannot
@@ -727,7 +770,8 @@ bool HackerNewsActivity::fetchArticle() {
   std::string document;
   switch (extractArticle(*story, document)) {
     case Extract::Failed:
-      LOG_ERR("HN", "article fetch failed");
+      restoreIfStopped();
+      if (!cancelFetch_) LOG_ERR("HN", "article fetch failed");
       return false;
     case Extract::Unreadable:
       keepArticle(*story, false, document);
@@ -870,6 +914,8 @@ bool HackerNewsActivity::fetchComments() {
   // Hacker News's item page rather than the story's link, so an article and its
   // discussion are two entries and neither can overwrite the other -- and so a
   // post with no link of its own still has a key.
+  const std::string keptUrl = readerUrl_;
+  const bool keptSaved = readingSaved_;
   readerUrl_ = hn::savedThreadUrl(story->id);
   readingSaved_ = false;
 
@@ -884,9 +930,10 @@ bool HackerNewsActivity::fetchComments() {
   const auto scan = [&](const std::string& url) {
     comments.clear();
     hn::CommentScanner scanner(comments, {});
-    const bool ok = HttpDownloader::fetchUrl(url, [&scanner](const uint8_t* data, const size_t len) {
+    const auto pump = [this](size_t, size_t) { pumpBack(); };
+    const bool ok = HttpDownloader::fetchUrlAbortable(url, [&scanner](const uint8_t* data, const size_t len) {
       return scanner.feed(reinterpret_cast<const char*>(data), len);
-    });
+    }, pump, &cancelFetch_, "", "") == HttpDownloader::OK;
     totalSeen = scanner.totalSeen();
     truncated = scanner.truncated();
     return ok;
@@ -896,8 +943,15 @@ bool HackerNewsActivity::fetchComments() {
   // is read from it; Algolia itself when the mirror has none.
   char url[96];
   std::snprintf(url, sizeof(url), "%s%lu", kItemUrlPrefix, static_cast<unsigned long>(story->id));
-  if (!scan(hn::mirrorThreadUrl(story->id)) && !scan(url)) {
-    LOG_ERR("HN", "thread fetch failed");
+  if (!scan(hn::mirrorThreadUrl(story->id)) && (cancelFetch_ || !scan(url))) {
+    if (cancelFetch_) {
+      // Stopped from an article: the reader is still showing it, so it must
+      // still be saved under the article's key and not the thread's.
+      readerUrl_ = keptUrl;
+      readingSaved_ = keptSaved;
+    } else {
+      LOG_ERR("HN", "thread fetch failed");
+    }
     return false;
   }
 
@@ -1118,6 +1172,7 @@ void HackerNewsActivity::render(RenderLock&&) {
     case Phase::Busy: {
       hnui::NoticeModel model;
       model.headline = busyMessage_;
+      model.message = "Back to cancel.";
       // No control, deliberately: there is nothing to decide while a fetch is
       // in flight, and the next loop pass replaces this screen either way.
       // FORK: but how much has come and how fast, while it comes.

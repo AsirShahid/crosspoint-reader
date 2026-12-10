@@ -210,6 +210,14 @@ class HackerNewsActivity final : public Activity {
   bool backPressSeen_ = false;
   // Refresh Apps On Sleep: an instance that is never entered. extractArticle
   // reads deadlineMs_ (a millis() value) only when this is set.
+  // Back while a fetch is in flight. loop() runs the fetch itself, so nothing
+  // else reads input until it returns; pumpBack() is what the downloader calls
+  // about every 50 ms through connect, headers and body, and cancelFetch_ is
+  // the flag it ends the request with (the pattern Sync Books and the update
+  // check use). phaseBeforeBusy_ is where a cancelled fetch returns to.
+  void pumpBack();
+  bool cancelFetch_ = false;
+  Phase phaseBeforeBusy_ = Phase::List;
   bool headless_ = false;
   uint32_t deadlineMs_ = 0;
 
