@@ -34,6 +34,12 @@ void bytes(size_t n);
 void rewound();
 // The whole body's size, when the server gave one. 0 leaves it unknown.
 void total(size_t whole);
+// Time the fetch loop spent away from the socket: inside the caller's data
+// callback (parsing, card or flash writes) and inside its abort poll (input).
+// A slow transfer that spent most of its time here is the reader, not the
+// link; the log's second line says how much.
+void spentInData(uint32_t ms);
+void spentInPoll(uint32_t ms);
 // From the poll every fetch path runs while it waits: samples the heap, keeps
 // the speed falling when nothing arrives, and repaints a screen that draws
 // the meter. Cheap enough for every pass.

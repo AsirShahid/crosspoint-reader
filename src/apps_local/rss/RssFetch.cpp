@@ -37,7 +37,12 @@ FetchOutcome fetchStreaming(const std::string& url, const std::function<bool(con
   netmeter::Transfer meter(url.c_str(), "RSS");
   freeink::FetchSink sink;
   sink.write = [&onData](const uint8_t* data, const size_t len) {
-    if (!onData(data, len)) return false;
+    // Timed: parsing and the card writes for each post happen in here, inside
+    // the read loop, so their cost reads as a slow link unless it is counted.
+    const unsigned long started = millis();
+    const bool keep = onData(data, len);
+    netmeter::spentInData(static_cast<uint32_t>(millis() - started));
+    if (!keep) return false;
     netmeter::bytes(len);
     return true;
   };
@@ -49,7 +54,9 @@ FetchOutcome fetchStreaming(const std::string& url, const std::function<bool(con
     if (!aborted && poll && now - lastPoll >= kPollMs) {
       lastPoll = now;
       netmeter::tick();
+      const unsigned long started = millis();
       aborted = poll();
+      netmeter::spentInPoll(static_cast<uint32_t>(millis() - started));
     }
     return aborted;
   };

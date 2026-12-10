@@ -147,7 +147,10 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
   AbortPoll abortPoll(sink.progress, cancelFlag);
   freeink::FetchSink tracked = sink;
   tracked.write = [&sink](const uint8_t* data, const size_t len) {
-    if (!sink.write(data, len)) return false;
+    const unsigned long started = millis();
+    const bool keep = sink.write(data, len);
+    netmeter::spentInData(static_cast<uint32_t>(millis() - started));
+    if (!keep) return false;
     netmeter::bytes(len);
     return true;
   };
@@ -183,7 +186,10 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
       },
       tracked, [&abortPoll] {
         netmeter::tick();
-        return abortPoll();
+        const unsigned long started = millis();
+        const bool stop = abortPoll();
+        netmeter::spentInPoll(static_cast<uint32_t>(millis() - started));
+        return stop;
       });
   };
   freeink::FetchResult result = attempt();

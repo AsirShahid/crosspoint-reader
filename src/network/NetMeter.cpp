@@ -55,6 +55,12 @@ struct Record {
   uint32_t blockStart = 0;
   uint32_t blockMin = 0;
   uint32_t lastHeapMs = 0;
+  // Away from the socket (spentInData / spentInPoll).
+  uint32_t dataMs = 0;
+  uint32_t dataMaxMs = 0;
+  uint32_t pollMs = 0;
+  uint32_t pollMaxMs = 0;
+  uint32_t polls = 0;
 };
 
 std::mutex lock;
@@ -176,6 +182,21 @@ void bytes(const size_t n) {
   maybeRepaint(at);
 }
 
+void spentInData(const uint32_t ms) {
+  std::lock_guard<std::mutex> guard(lock);
+  if (!rec.active) return;
+  rec.dataMs += ms;
+  if (ms > rec.dataMaxMs) rec.dataMaxMs = ms;
+}
+
+void spentInPoll(const uint32_t ms) {
+  std::lock_guard<std::mutex> guard(lock);
+  if (!rec.active) return;
+  rec.pollMs += ms;
+  ++rec.polls;
+  if (ms > rec.pollMaxMs) rec.pollMaxMs = ms;
+}
+
 void rewound() {
   std::lock_guard<std::mutex> guard(lock);
   if (!rec.active) return;
@@ -267,6 +288,11 @@ void finish(const int status, const char* outcome) {
           static_cast<unsigned>(r.channel), static_cast<unsigned>(r.blockStart / 1024u),
           static_cast<unsigned>(blockEnd / 1024u), static_cast<unsigned>(r.blockMin / 1024u),
           static_cast<unsigned>(r.freeStart / 1024u), r.traceLines > 0 ? ", NET lines above say why" : "");
+  // The rest of the time was the socket: the link, the TLS layer or the server.
+  // A large share here instead points at the reader's own work in the loop.
+  LOG_INF(kTag, "  reader busy %u ms in data (longest %u ms), %u ms in input over %u polls (longest %u ms)",
+          static_cast<unsigned>(r.dataMs), static_cast<unsigned>(r.dataMaxMs), static_cast<unsigned>(r.pollMs),
+          static_cast<unsigned>(r.polls), static_cast<unsigned>(r.pollMaxMs));
 }
 
 View snapshot() {
