@@ -878,8 +878,32 @@ bool XkcdActivity::fetchOne(const uint16_t num, char* whyNot, const int whyNotCa
   char url[64];
   snprintf(url, sizeof(url), "https://xkcd.com/%u/info.0.json", static_cast<unsigned>(num));
 
+  // The pump: Back (or Home) stops the run, polled every 50 ms by the
+  // downloader through the connect, the headers and the body. It lives above
+  // BOTH requests now -- the metadata fetch used to have no hook at all
+  // ("fetchUrl takes no progress callback", card #120), so on a slow or
+  // unreachable xkcd.com the app sat on a frozen screen for the whole 60 s
+  // timeout with Back dead. fetchUrlAbortable opened the door.
+  const auto pump = [this](const size_t, const size_t) {
+    mappedInput.update();
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) updateCancel_ = true;
+    // The pump consumes the one-shot home event before ActivityManager can see
+    // it; treat it as a cancel rather than dropping the intent.
+    if (mappedInput.wasHomeGesture()) {
+      updateCancel_ = true;
+      updateHomeCancel_ = true;
+    }
+  };
+
   std::string meta;
-  if (!HttpDownloader::fetchUrl(url, meta)) {
+  if (HttpDownloader::fetchUrlAbortable(url, [&meta](const uint8_t* data, const size_t len) {
+        meta.append(reinterpret_cast<const char*>(data), len);
+        return true;
+      }, pump, &updateCancel_, "", "") != HttpDownloader::OK) {
+    if (updateCancel_) {
+      snprintf(whyNot, whyNotCap, "Stopped.");
+      return false;
+    }
     snprintf(whyNot, whyNotCap, "Could not reach xkcd.com for #%u.", static_cast<unsigned>(num));
     return false;
   }
@@ -972,30 +996,10 @@ bool XkcdActivity::fetchOne(const uint16_t num, char* whyNot, const int whyNotCa
   field("safe_title", title, sizeof(title), true);
   field("alt", alt, sizeof(alt), true);
 
-  // THE PUMP LIVES HERE, not only in runUpdate()'s loop, and that is not
-  // belt-and-braces. InputManager::update() debounces by COMMITTING A STATE
-  // CHANGE ON A LATER CALL: the first update() that sees a new level only
-  // stamps lastDebounceTime, and the commit needs a second call more than
-  // DEBOUNCE_DELAY (5ms) afterwards. Nothing else in the firmware polls during
-  // this run -- InputManager::beginAsync() is never called anywhere in the
-  // fork -- so a pump that fires once per comic sees a press only if it is
-  // still held at the next comic, and a normal tap between two pumps is
-  // invisible to it entirely. "Back stops it" would have been a lie.
-  //
-  // HttpDownloader's abortPoll() invokes this every 50ms through the connect,
-  // the headers and the body, so Back is live for the long part of each comic.
-  // Same mechanism as runPackDownload(); the metadata fetch above still has no
-  // hook (fetchUrl takes no progress callback -- card #120).
-  const auto pump = [this](const size_t, const size_t) {
-    mappedInput.update();
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) updateCancel_ = true;
-    // The pump consumes the one-shot home event before ActivityManager can see
-    // it; treat it as a cancel rather than dropping the intent.
-    if (mappedInput.wasHomeGesture()) {
-      updateCancel_ = true;
-      updateHomeCancel_ = true;
-    }
-  };
+  // The pump fires every 50 ms through connect, headers and body, which is
+  // what makes "Back stops it" true: InputManager::update() debounces by
+  // COMMITTING a state change on a later call, so a pump that ran once per
+  // comic would miss a normal tap entirely.
   if (HttpDownloader::downloadToFile(img, kTmpPng, pump, &updateCancel_) != HttpDownloader::OK) {
     snprintf(whyNot, whyNotCap, "Could not download the artwork for #%u.", static_cast<unsigned>(num));
     return false;
@@ -1132,8 +1136,33 @@ bool XkcdActivity::fetchOne(const uint16_t num, char* whyNot, const int whyNotCa
 void XkcdActivity::runUpdate() {
   char why[128] = {0};
 
+  // Reset BEFORE the first request: the check for what is new is a request too,
+  // and Back has to stop it like any other.
+  updateCancel_ = false;
+  updateHomeCancel_ = false;
+  const auto pump = [this](const size_t, const size_t) {
+    mappedInput.update();
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) updateCancel_ = true;
+    if (mappedInput.wasHomeGesture()) {
+      updateCancel_ = true;
+      updateHomeCancel_ = true;
+    }
+  };
+
   std::string latestJson;
-  if (!HttpDownloader::fetchUrl("https://xkcd.com/info.0.json", latestJson)) {
+  const bool asked = HttpDownloader::fetchUrlAbortable("https://xkcd.com/info.0.json",
+                                                       [&latestJson](const uint8_t* data, const size_t len) {
+                                                         latestJson.append(reinterpret_cast<const char*>(data), len);
+                                                         return true;
+                                                       }, pump, &updateCancel_, "", "") == HttpDownloader::OK;
+  if (updateCancel_) {
+    // Nothing was fetched and nothing was written: say so and leave the pack
+    // exactly as it was, rather than reporting a "no answer" that never
+    // happened.
+    showNotice("STOPPED", updateHomeCancel_ ? "Stopped before anything new. Home works now." : "Stopped before anything new.");
+    return;
+  }
+  if (!asked) {
     showNotice("NO ANSWER", "xkcd.com did not answer. The archive on the card is unchanged.");
     return;
   }
@@ -1176,8 +1205,6 @@ void XkcdActivity::runUpdate() {
   // The header patch below publishes this as the archive's maxNum, and maxNum
   // is what the next update subtracts from. See the comment there.
   uint16_t lastGot = have;
-  updateCancel_ = false;
-  updateHomeCancel_ = false;
   int attempted = 0;
   for (uint16_t n = static_cast<uint16_t>(have + 1); n <= latest; ++n) {
     if (n == 404) continue;  // not a comic, and that is the joke

@@ -22,6 +22,7 @@
 // this firmware: see src/apps_local/bridge/BridgeHttp.h.
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -84,20 +85,24 @@ class Sync {
     std::string pollToken;
   };
 
-  bool pairStart(PairStart& out, std::string& message);
+  // `pump` is polled through the connect, headers and body (about every 50 ms)
+  // so a screen that cannot paint can still read Back and stop the call.
+  bool pairStart(PairStart& out, std::string& message, const std::function<bool()>& pump = nullptr);
   // 1 delivered (username+token filled), 0 still pending, -1 failed/expired.
-  int pairPoll(const std::string& pollToken, std::string& username, std::string& token, std::string& message);
+  int pairPoll(const std::string& pollToken, std::string& username, std::string& token, std::string& message,
+               const std::function<bool()>& pump = nullptr);
   // Best-effort hygiene on any pairing walk-away: a pollToken kills the
   // pending code, a deviceToken revokes a registration the confirm screen
   // declined. Failures are ignored; the code's TTL is the backstop.
-  void pairAbandon(const std::string& pollToken, const std::string& deviceToken);
+  void pairAbandon(const std::string& pollToken, const std::string& deviceToken,
+                   const std::function<bool()>& pump = nullptr);
 
   // Post the index and the archive queue. `now` is the device's clock in
   // epoch seconds, or 0 when it is not set -- an unset clock must not stamp
   // reading progress, because a wrong timestamp either loses the reader's
   // position or pins the account's where nothing can move it.
   bool syncStart(const BridgeState& state, const std::vector<Article>& have, const std::vector<int64_t>& archive,
-                 std::string& jobId, std::string& message);
+                 std::string& jobId, std::string& message, const std::function<bool()>& pump = nullptr);
 
   // True after a request was refused for the token itself: the stored pairing
   // is dead and must be cleared, or every later sync repeats the same refusal
@@ -105,13 +110,15 @@ class Sync {
   bool unpaired = false;
 
   // "running" | "done" | "error" | "" (transport failure).
-  std::string syncStatus(const BridgeState& state, const std::string& jobId, SyncSummary& out, std::string& message);
+  std::string syncStatus(const BridgeState& state, const std::string& jobId, SyncSummary& out, std::string& message,
+                         const std::function<bool()>& pump = nullptr);
 
   // `expectedBytes` comes from the delivery and is the ONLY proof this device
   // has that a file arrived whole, so a download with no size is refused
   // rather than written.
   bool downloadToPart(const BridgeState& state, const Article& article, uint32_t expectedBytes,
-                      const std::string& partPath, bool* cancel, std::string& message);
+                      const std::string& partPath, bool* cancel, std::string& message,
+                      const std::function<bool()>& pump = nullptr);
 
   static std::string pairUrl(const std::string& code);
 };

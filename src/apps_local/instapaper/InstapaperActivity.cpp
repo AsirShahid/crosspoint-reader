@@ -7,6 +7,7 @@
 #include <WiFi.h>
 
 #include <cstdio>
+#include <functional>
 #include <cstring>
 #include <ctime>
 
@@ -274,7 +275,8 @@ void InstapaperActivity::loop() {
         // without it the QR code sits frozen on the glass through the
         // handshake. #306, and fix-the-twin-too.
         paintBusyNow("CANCELLING");
-        sync_.pairAbandon(pollToken_, pendingToken_);
+        netCancel_ = false;
+        sync_.pairAbandon(pollToken_, pendingToken_, [this]() { pumpBack(); return netCancel_; });
         pollToken_.clear();
         pendingToken_.clear();
         pairCode_.clear();
@@ -420,10 +422,23 @@ void InstapaperActivity::loop() {
 
 // --- Pairing -------------------------------------------------------------
 
+void InstapaperActivity::pumpBack() {
+  mappedInput.update();
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back) || mappedInput.wasHomeGesture()) {
+    netCancel_ = true;
+  }
+}
+
 bool InstapaperActivity::doPairStart() {
+  netCancel_ = false;
+  const std::function<bool()> pump = [this]() { pumpBack(); return netCancel_; };
   instapaper::Sync::PairStart start;
   std::string message;
-  if (!sync_.pairStart(start, message)) {
+  if (!sync_.pairStart(start, message, pump)) {
+    if (netCancel_) {  // Back: not a failure, and nothing to report
+      showQueue();
+      return false;
+    }
     showNotice("NO LUCK", message);
     return false;
   }
@@ -435,10 +450,25 @@ bool InstapaperActivity::doPairStart() {
 }
 
 bool InstapaperActivity::doPairPoll() {
+  netCancel_ = false;
+  const std::function<bool()> pump = [this]() { pumpBack(); return netCancel_; };
   std::string username;
   std::string token;
   std::string message;
-  const int result = sync_.pairPoll(pollToken_, username, token, message);
+  const int result = sync_.pairPoll(pollToken_, username, token, message, pump);
+  if (netCancel_) {
+    // Walking away from the QR: the code stops being claimable, the same as the
+    // Back branch in loop() does it, and the screen goes back to the queue. The
+    // abandon is a request of its own, so it gets the pump too (with the flag
+    // cleared, or it would abort the very call that revokes the code).
+    netCancel_ = false;
+    sync_.pairAbandon(pollToken_, pendingToken_, [this]() { pumpBack(); return netCancel_; });
+    pollToken_.clear();
+    pendingToken_.clear();
+    pairCode_.clear();
+    showQueue();
+    return false;
+  }
   if (result == 0) return true;  // still pending; the QR stays up
   if (result < 0) {
     pollToken_.clear();
@@ -492,8 +522,14 @@ bool InstapaperActivity::doSyncStart() {
   // already been told to archive.
   undoArchiveId_ = 0;
 
+  netCancel_ = false;
+  const std::function<bool()> pump = [this]() { pumpBack(); return netCancel_; };
   std::string message;
-  if (!sync_.syncStart(bridge_, have, archive, jobId_, message)) {
+  if (!sync_.syncStart(bridge_, have, archive, jobId_, message, pump)) {
+    if (netCancel_) {
+      showQueue();
+      return false;
+    }
     if (sync_.unpaired) {
       // The pairing is dead. Clearing it is what stops every future SYNC
       // repeating this same refusal forever.
@@ -508,8 +544,16 @@ bool InstapaperActivity::doSyncStart() {
 }
 
 bool InstapaperActivity::doSyncPoll() {
+  netCancel_ = false;
+  const std::function<bool()> pump = [this]() { pumpBack(); return netCancel_; };
   std::string message;
-  const std::string status = sync_.syncStatus(bridge_, jobId_, summary_, message);
+  const std::string status = sync_.syncStatus(bridge_, jobId_, summary_, message, pump);
+  if (netCancel_) {
+    // Stopped while asking the bridge what it has. The job keeps running on
+    // the other side and its summary is waiting at the next sync.
+    showQueue();
+    return false;
+  }
   if (status == "done") {
     // The whole merge is one pure function, and it decides what to fetch and
     // what to delete. See InstapaperIndex.h.
@@ -579,7 +623,9 @@ bool InstapaperActivity::doDownload() {
     std::string message;
     const uint32_t bytes = instapaper::deliveredBytes(summary_, id);
     const std::string part = library_.partPathFor(id);
-    if (sync_.downloadToPart(bridge_, *article, bytes, part, &cancelDownload_, message)) {
+    netCancel_ = false;
+    const std::function<bool()> pump = [this]() { pumpBack(); return netCancel_; };
+    if (sync_.downloadToPart(bridge_, *article, bytes, part, &netCancel_, message, pump)) {
       // Renamed only once the whole file is on the card, so a failed or
       // interrupted download can never be read as an article.
       if (library_.commitPart(id)) {
@@ -589,6 +635,14 @@ bool InstapaperActivity::doDownload() {
       }
     } else {
       library_.discardPart(id);
+      if (netCancel_) {
+        // Back during a download: the article so far is thrown away, what
+        // already arrived stays, and the rest is fetched at the next sync.
+        toDownload_.clear();
+        library_.saveBridgeState(bridge_);
+        showQueue();
+        return false;
+      }
       ++downloadFailures_;
       LOG_ERR("INSTA", "article %lld did not arrive: %s", static_cast<long long>(id), message.c_str());
     }

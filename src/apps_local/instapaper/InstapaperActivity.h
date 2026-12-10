@@ -134,7 +134,14 @@ class InstapaperActivity final : public Activity {
   // the summary comes back saying which ones the service really took, and that
   // is the honest number to say out loud.
   int sentPositions_ = 0;
-  bool cancelDownload_ = false;
+  // Set by pumpBack() while a request or a download is out. One flag for both:
+  // only one runs at a time, and both end by reading it.
+  bool netCancel_ = false;
+  // Polls Back and Home during a blocking request (the downloader and the
+  // bridge call it about every 50 ms), so a screen that cannot paint still
+  // answers Back. Without it the wait ran to its 30 s timeout with the button
+  // dead.
+  void pumpBack();
   char busyDetail_[48] = "";
 
   // Reading.

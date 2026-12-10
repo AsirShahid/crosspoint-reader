@@ -157,7 +157,8 @@ void harvest(freeink::SecureHttpClient& http, Headers* headers) {
 }
 
 int request(const Endpoint& endpoint, const char* method, const std::string& path, const std::string& token,
-            const uint8_t* body, const size_t bodyLen, std::string& response, std::string& message, Headers* headers) {
+            const uint8_t* body, const size_t bodyLen, std::string& response, std::string& message, Headers* headers,
+            const std::function<bool()>& shouldAbort) {
   if (insufficientHeap(endpoint, message)) return 0;
   freeink::SecureHttpClient http;
   http.setCACert(caRoots(endpoint));
@@ -174,7 +175,16 @@ int request(const Endpoint& endpoint, const char* method, const std::string& pat
   }
   identify(http, url);
   LOG_INF(endpoint.tag, "%s %s (verified TLS)", method, path.c_str());
-  const int status = body ? http.sendRequest(method, body, bodyLen) : http.sendRequest(method, std::string());
+  // Collected through the data callback rather than http.getString(), so the
+  // same call can carry the abort poll. sendRequest hands it to the connect as
+  // well, so a handshake to a host that never answers is abortable too.
+  std::string collected;
+  const auto sink = [&collected](const uint8_t* data, const size_t len) {
+    collected.append(reinterpret_cast<const char*>(data), len);
+    return true;
+  };
+  const int status = body ? http.sendRequest(method, body, bodyLen, sink, shouldAbort)
+                          : http.sendRequest(method, static_cast<const uint8_t*>(nullptr), 0, sink, shouldAbort);
   devreport::delivered(url.c_str(), status);
   if (status <= 0) {
     LOG_ERR(endpoint.tag, "%s %s failed: %d", method, path.c_str(), status);
@@ -201,7 +211,7 @@ int request(const Endpoint& endpoint, const char* method, const std::string& pat
 #endif
     return 0;
   }
-  response = http.getString();
+  response = std::move(collected);
   harvest(http, headers);
   http.end();
   return status;
@@ -278,7 +288,7 @@ int getToFile(const Endpoint& endpoint, const std::string& path, const std::stri
 
 bool streamToFile(const Endpoint& endpoint, const std::string& path, const std::string& token,
                   const std::string& destPart, const size_t expectedSize, const char* incompleteMessage, bool* cancel,
-                  std::string& message) {
+                  std::string& message, const std::function<bool()>& pump) {
   if (insufficientHeap(endpoint, message)) return false;
   HalFile out;
   if (!Storage.openFileForWrite(endpoint.tag, destPart.c_str(), out)) {
@@ -303,7 +313,10 @@ bool streamToFile(const Endpoint& endpoint, const std::string& path, const std::
         written += len;
         return true;
       },
-      [&]() { return cancel && *cancel; });
+      [&]() {
+        if (pump) pump();
+        return cancel && *cancel;
+      });
   http.end();
   out.close();
   devreport::delivered(url.c_str(), status);
@@ -365,7 +378,9 @@ void harvestDump(const char* dumpPath, Headers* headers) {
 }
 
 int request(const Endpoint& endpoint, const char* method, const std::string& path, const std::string& token,
-            const uint8_t* body, const size_t bodyLen, std::string& response, std::string& message, Headers* headers) {
+            const uint8_t* body, const size_t bodyLen, std::string& response, std::string& message, Headers* headers,
+            const std::function<bool()>& shouldAbort) {
+  (void)shouldAbort;
   char bodyPath[] = "/tmp/bridgehttp-body-XXXXXX";
   char outPath[] = "/tmp/bridgehttp-out-XXXXXX";
   char dumpPath[] = "/tmp/bridgehttp-hdr-XXXXXX";
@@ -448,8 +463,9 @@ int getToFile(const Endpoint& endpoint, const std::string& path, const std::stri
 
 bool streamToFile(const Endpoint& endpoint, const std::string& path, const std::string& token,
                   const std::string& destPart, const size_t expectedSize, const char* incompleteMessage, bool* cancel,
-                  std::string& message) {
+                  std::string& message, const std::function<bool()>& pump) {
   (void)cancel;
+  (void)pump;
   std::string response;
   const int status = request(endpoint, "GET", path, token, nullptr, 0, response, message);
   if (status != 200 || response.size() != expectedSize) {

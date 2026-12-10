@@ -17,10 +17,10 @@ constexpr bridge::Endpoint kEndpoint = {
 };
 
 int request(const char* method, const std::string& path, const std::string& token, const std::string& body,
-            std::string& response, std::string& message) {
+            std::string& response, std::string& message, const std::function<bool()>& pump = nullptr) {
   return bridge::request(kEndpoint, method, path, token,
                          body.empty() ? nullptr : reinterpret_cast<const uint8_t*>(body.data()), body.size(), response,
-                         message);
+                         message, nullptr, pump);
 }
 
 // A 401 means this reader is no longer paired, and it is the one status worth
@@ -37,9 +37,9 @@ bool refusedForToken(const int status, Sync& sync, std::string& message) {
 
 std::string Sync::pairUrl(const std::string& code) { return std::string("https://") + kBridgeHost + "/pair#" + code; }
 
-bool Sync::pairStart(PairStart& out, std::string& message) {
+bool Sync::pairStart(PairStart& out, std::string& message, const std::function<bool()>& pump) {
   std::string response;
-  const int status = request("POST", "/api/pair/start", "", "", response, message);
+  const int status = request("POST", "/api/pair/start", "", "", response, message, pump);
   if (status == 0) return false;
   if (status != 200) {
     if (!bridge::takeServerError(response, message)) message = "The service refused. Try again in a few minutes.";
@@ -58,9 +58,10 @@ bool Sync::pairStart(PairStart& out, std::string& message) {
   return true;
 }
 
-int Sync::pairPoll(const std::string& pollToken, std::string& username, std::string& token, std::string& message) {
+int Sync::pairPoll(const std::string& pollToken, std::string& username, std::string& token, std::string& message,
+                   const std::function<bool()>& pump) {
   std::string response;
-  const int status = request("GET", "/api/pair/poll?pollToken=" + pollToken, "", "", response, message);
+  const int status = request("GET", "/api/pair/poll?pollToken=" + pollToken, "", "", response, message, pump);
   if (status == 0) return -1;
   if (status == 410) {
     if (!bridge::takeServerError(response, message)) message = "That code expired. Start again for a fresh one.";
@@ -81,7 +82,8 @@ int Sync::pairPoll(const std::string& pollToken, std::string& username, std::str
   return 1;
 }
 
-void Sync::pairAbandon(const std::string& pollToken, const std::string& deviceToken) {
+void Sync::pairAbandon(const std::string& pollToken, const std::string& deviceToken,
+                       const std::function<bool()>& pump) {
   JsonDocument doc;
   if (!pollToken.empty()) doc["pollToken"] = pollToken;
   if (!deviceToken.empty()) doc["deviceToken"] = deviceToken;
@@ -89,11 +91,11 @@ void Sync::pairAbandon(const std::string& pollToken, const std::string& deviceTo
   serializeJson(doc, body);
   std::string response;
   std::string message;
-  request("POST", "/api/pair/abandon", "", body, response, message);
+  request("POST", "/api/pair/abandon", "", body, response, message, pump);
 }
 
 bool Sync::syncStart(const BridgeState& state, const std::vector<Article>& have, const std::vector<int64_t>& archive,
-                     std::string& jobId, std::string& message) {
+                     std::string& jobId, std::string& message, const std::function<bool()>& pump) {
   unpaired = false;
   JsonDocument doc;
   JsonArray haveArray = doc["have"].to<JsonArray>();
@@ -115,7 +117,7 @@ bool Sync::syncStart(const BridgeState& state, const std::vector<Article>& have,
   std::string body;
   serializeJson(doc, body);
   std::string response;
-  const int status = request("POST", "/api/sync", state.token, body, response, message);
+  const int status = request("POST", "/api/sync", state.token, body, response, message, pump);
   if (status == 0) return false;
   if (refusedForToken(status, *this, message)) return false;
   if (status != 200) {
@@ -134,9 +136,9 @@ bool Sync::syncStart(const BridgeState& state, const std::vector<Article>& have,
 }
 
 std::string Sync::syncStatus(const BridgeState& state, const std::string& jobId, SyncSummary& out,
-                             std::string& message) {
+                             std::string& message, const std::function<bool()>& pump) {
   std::string response;
-  const int status = request("GET", "/api/sync/status?job=" + jobId, state.token, "", response, message);
+  const int status = request("GET", "/api/sync/status?job=" + jobId, state.token, "", response, message, pump);
   if (status == 0) return "";
   if (refusedForToken(status, *this, message)) return "error";
   if (status != 200) {
@@ -224,7 +226,8 @@ uint32_t deliveredBytes(const SyncSummary& summary, const int64_t id) {
 }
 
 bool Sync::downloadToPart(const BridgeState& state, const Article& article, const uint32_t expectedBytes,
-                          const std::string& partPath, bool* cancel, std::string& message) {
+                          const std::string& partPath, bool* cancel, std::string& message,
+                          const std::function<bool()>& pump) {
   if (expectedBytes == 0) {
     // No size means no length check, and a length check is the only proof
     // this device has that a file arrived whole. Refusing is better than
@@ -241,7 +244,7 @@ bool Sync::downloadToPart(const BridgeState& state, const Article& article, cons
   const std::string path =
       "/api/article/" + std::to_string(static_cast<long long>(article.id)) + "/" + sanitizeToken(article.hash);
   return bridge::streamToFile(kEndpoint, path, state.token, partPath, expectedBytes,
-                              "An article did not arrive whole. Try syncing again.", cancel, message);
+                              "An article did not arrive whole. Try syncing again.", cancel, message, pump);
 }
 
 }  // namespace instapaper

@@ -27,6 +27,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace bridge {
@@ -88,9 +89,12 @@ struct Headers {
 
 // One request, buffered response. Returns the HTTP status, or 0 on a
 // transport failure (in which case `message` is a sentence for the screen).
+// `shouldAbort` is polled through the connect, the headers and the body (the
+// same door HttpDownloader's abortable fetch uses). Pass one from a screen that
+// cannot paint while the call is out, or Back is dead for the whole timeout.
 int request(const Endpoint& endpoint, const char* method, const std::string& path, const std::string& token,
             const uint8_t* body, size_t bodyLen, std::string& response, std::string& message,
-            Headers* headers = nullptr);
+            Headers* headers = nullptr, const std::function<bool()>& shouldAbort = nullptr);
 
 // A GET that may legitimately answer "nothing changed".
 //
@@ -119,9 +123,12 @@ int getToFile(const Endpoint& endpoint, const std::string& path, const std::stri
 //
 // `incompleteMessage` is what the user is told when the bytes do not all
 // arrive, because only the caller knows what was being fetched.
+// `pump` is called on the abort poll (about every 50 ms), so the caller's
+// screen can read input and set *cancel; without one, *cancel is only read
+// when something else happens to set it, which is nothing.
 bool streamToFile(const Endpoint& endpoint, const std::string& path, const std::string& token,
                   const std::string& destPart, size_t expectedSize, const char* incompleteMessage, bool* cancel,
-                  std::string& message);
+                  std::string& message, const std::function<bool()>& pump = nullptr);
 
 // The services' polite refusals arrive as {"error": "sentence"}. Surfacing
 // them verbatim is a rule, not a shortcut: the device must never invent its
