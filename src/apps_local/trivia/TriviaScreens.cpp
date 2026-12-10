@@ -3,6 +3,7 @@
 #include <cstdio>
 
 #include "../ui/ToyboxFormat.h"
+#include "../ui/ToyboxMeter.h"
 
 namespace triviaui {
 namespace {
@@ -261,6 +262,14 @@ void buildNotice(toybox::Screen& screen, const NoticeModel& model) {
             fui::Rect{static_cast<int16_t>(body.x + kMargin), static_cast<int16_t>(top + 88),
                       static_cast<int16_t>(body.width - kMargin * 2), 260},
             model.body, fui::TextAlign::Center);
+  if (model.meter != nullptr) {
+    // Under the body's box, which is taller than any notice's words.
+    toybox::drawMeter(screen,
+                      fui::Rect{static_cast<int16_t>(body.x + kMargin), static_cast<int16_t>(top + 88 + 260 + kMargin),
+                                static_cast<int16_t>(body.width - kMargin * 2),
+                                toybox::meterHeight(screen.target(), screen.theme())},
+                      *model.meter);
+  }
   drawSecondRow(screen, model.secondLabel, model.secondAction, model.thirdLabel, model.thirdAction);
   if (model.actionLabel != nullptr) drawAction(screen, model.actionLabel, model.action);
 }

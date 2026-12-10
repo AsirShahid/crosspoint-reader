@@ -24,6 +24,7 @@
 #include "../Shelf.h"
 #include "../ShelfScreen.h"
 #include "../SleepRefreshCore.h"
+#include "../../network/NetMeter.h"
 #include "../hackernews/HackerNewsCore.h"
 #include "../hackernews/HackerNewsRows.h"
 #include "../hackernews/HackerNewsScreens.h"
@@ -190,9 +191,14 @@ void RssActivity::onEnter() {
   // The list goes up first, from the card, so there is something to read
   // whatever the radio says. With feeds to read, the first loop pass asks for
   // the radio and reads them; with none, nothing touches the radio at all.
-  refreshOnFirstPass_ = !feeds_.empty();
-  LOG_INF("RSS", "opened: %d feeds, %d posts, %d read, %d saved", static_cast<int>(feeds_.size()),
-          static_cast<int>(posts_.size()), static_cast<int>(read_.ids().size()),
+  // FORK: only the feeds not read in the last half hour, so reopening after a
+  // stopped refresh picks up the ones it never reached rather than reading the
+  // first feed again; with none due, the radio is never touched.
+  const size_t due = rss::refreshOrder(feeds_, nowOrZero(), rss::kFreshOnOpenSeconds).size();
+  refreshScope_ = RefreshScope::Due;
+  refreshOnFirstPass_ = due > 0;
+  LOG_INF("RSS", "opened: %d feeds (%d due), %d posts, %d read, %d saved", static_cast<int>(feeds_.size()),
+          static_cast<int>(due), static_cast<int>(posts_.size()), static_cast<int>(read_.ids().size()),
           static_cast<int>(library_.articles().size()));
   requestUpdate();
 }
@@ -291,6 +297,9 @@ int RssActivity::refreshOnSleep(GfxRenderer& renderer, MappedInputManager& mappe
   if (!self) return 0;
   self->headless_ = true;
   self->deadlineMs_ = deadlineMs;
+  // Every feed, longest-unread first, so a deadline that cuts it short leaves
+  // the next sleep to start where this one stopped.
+  self->refreshScope_ = RefreshScope::All;
   self->loadAll();
   if (self->cardRefused_ || self->feeds_.empty()) return 0;
   return self->refreshAll();
@@ -375,6 +384,13 @@ void RssActivity::ensureConnected(const Pending what) {
                          });
 }
 
+void RssActivity::startRefresh(const RefreshScope scope, const int feed) {
+  if (feeds_.empty()) return;
+  refreshScope_ = scope;
+  refreshFeed_ = feed;
+  ensureConnected(Pending::Refresh);
+}
+
 void RssActivity::request(const Pending what) {
   if (what == Pending::None) return;
   if (what == Pending::Phone) {
@@ -422,7 +438,9 @@ void RssActivity::pumpRefreshInput() {
   input.touchReleased = true;
   input.touchX = static_cast<int16_t>(x);
   input.touchY = static_cast<int16_t>(y);
-  if (interactions_.route(input).action == rssui::ActionStopRefresh) stopRefresh_ = true;
+  const fui::ActionId action = interactions_.route(input).action;
+  if (action == rssui::ActionStopRefresh) stopRefresh_ = true;
+  if (action == rssui::ActionSkipFeed && busyCanSkip_) skipFeed_ = true;
 }
 
 RssActivity::FetchResult RssActivity::fetchFeed(const std::string& url, const bool probe,
@@ -505,7 +523,9 @@ RssActivity::FetchResult RssActivity::fetchFeed(const std::string& url, const bo
   // before the newest twenty were certain. A refresh stopped by hand mid-feed
   // does not count, so that feed keeps the posts it had and is not marked.
   const bool usable = fetched.complete || overLimit || read.stoppedBySink() || read.items() > 0;
-  result.ok = read.isFeed() && usable && !fetched.aborted;
+  // FORK: a feed cut by SKIP or its budget is read as far as it came, the way a
+  // feed over the size limit is; only a STOP throws the part away.
+  result.ok = read.isFeed() && usable && (!fetched.aborted || feedCut_);
   result.status = fetched.status;
   result.title = read.title();
   result.posts = sink.keeper.take();
@@ -516,11 +536,18 @@ RssActivity::FetchResult RssActivity::fetchFeed(const std::string& url, const bo
           read.isFeed() ? "feed" : (probe ? "page" : "not a feed"), read.items(), static_cast<int>(result.posts.size()),
           static_cast<unsigned>(total), static_cast<unsigned>(millis() - started), fetched.status,
           read.malformed() ? ", malformed" : "", overLimit ? ", over the limit" : "",
-          fetched.aborted ? ", stopped" : "");
+          !fetched.aborted ? "" : !feedCut_ ? ", stopped" : feedCutByHand_ ? ", skipped" : ", cut at the budget");
   return result;
 }
 
 bool RssActivity::pollDuringFetch() {
+  // FORK: the feed in hand has had its share. Cut, not stopped: what it sent is
+  // kept and the refresh goes on.
+  if (feedBudgetMs_ > 0 && millis() - feedStartedMs_ >= feedBudgetMs_) {
+    feedCut_ = true;
+    feedCutByHand_ = false;
+    return true;
+  }
   // Asleep: no input to read and nobody to answer. The deadline is the only
   // way out, and it counts as a stop by hand, so the feed in hand keeps the
   // posts it had and is not marked failed.
@@ -530,6 +557,11 @@ bool RssActivity::pollDuringFetch() {
   }
   if (busyStoppable_) {
     pumpRefreshInput();
+    if (skipFeed_ && !stopRefresh_) {
+      feedCut_ = true;
+      feedCutByHand_ = true;
+      return true;
+    }
     return stopRefresh_;
   }
   // Adding from the phone: the page keeps being answered, so it can see the
@@ -567,16 +599,29 @@ void RssActivity::adopt(const std::vector<rss::Post>& fresh) {
 int RssActivity::refreshAll() {
   stopRefresh_ = false;
   const uint32_t now = nowOrZero();
+  // FORK: which feeds, in which order (RefreshScope, rss::refreshOrder). The
+  // order is longest-unread first, so a refresh cut short by STOP, Back or the
+  // sleep deadline is finished by the next one rather than redone from the top.
+  std::vector<int> order;
+  if (refreshScope_ == RefreshScope::One) {
+    if (refreshFeed_ >= 0 && refreshFeed_ < static_cast<int>(feeds_.size())) order.push_back(refreshFeed_);
+  } else {
+    order = rss::refreshOrder(feeds_, now, refreshScope_ == RefreshScope::Due ? rss::kFreshOnOpenSeconds : 0);
+  }
   std::vector<rss::Post> fresh;
-  fresh.reserve(feeds_.size() * rss::kPostsPerFeed);
+  fresh.reserve(order.size() * rss::kPostsPerFeed);
   int answered = 0;
-  const int count = static_cast<int>(feeds_.size());
+  const int count = static_cast<int>(order.size());
   int failed = 0;
+  int cut = 0;
+  int skipped = 0;
   // The first few failures, with why, for the notice a refresh that read
   // nothing ends on. A list that only said "NOTHING YET" hid a refresh that
   // had failed nine times.
   std::vector<std::string> why;
+  busyCanSkip_ = count > 1;
   for (int i = 0; i < count && !stopRefresh_; ++i) {
+    const int index = order[static_cast<size_t>(i)];
     if (headless_) {
       // Nothing is painted: the sleep screen is on the glass and stays there.
       if (static_cast<int32_t>(millis() - deadlineMs_) >= 0) {
@@ -590,7 +635,7 @@ int RssActivity::refreshAll() {
         busyHeadline_ = "REFRESHING";
         char progress[32];
         std::snprintf(progress, sizeof(progress), "%d of %d", i + 1, count);
-        busyMessage_ = feeds_[static_cast<size_t>(i)].title + "\n" + progress;
+        busyMessage_ = feeds_[static_cast<size_t>(index)].title + "\n" + progress;
         busyStoppable_ = true;
       }
       requestUpdateAndWait();
@@ -598,20 +643,46 @@ int RssActivity::refreshAll() {
       if (stopRefresh_) break;
     }
 
-    rss::Feed& feed = feeds_[static_cast<size_t>(i)];
-    const uint32_t feedStarted = millis();
+    rss::Feed& feed = feeds_[static_cast<size_t>(index)];
+    feedStartedMs_ = millis();
+    feedBudgetMs_ = rss::kFeedBudgetMs;
+    skipFeed_ = false;
+    feedCut_ = false;
+    feedCutByHand_ = false;
     FetchResult result = fetchFeed(feed.url, false, nullptr);
+    const bool wasCut = feedCut_;
+    const bool byHand = feedCutByHand_;
+    feedBudgetMs_ = 0;
+    skipFeed_ = false;
+    feedCut_ = false;
+    if (stopRefresh_ && !wasCut) {
+      // STOP or Back mid-feed: this feed is left exactly as it was, unread and
+      // unmarked, so the next refresh starts with it.
+      break;
+    }
+    // Read, failed, cut or skipped: finished with for now, which moves it to
+    // the back of the next refresh's order.
+    feed.checked = now;
     if (!result.ok) {
-      // Not read: a refresh stopped mid-feed leaves the mark it had, and a
-      // feed that did not answer is marked so the feeds list can say so.
-      if (!stopRefresh_) {
-        feed.failed = true;
-        ++failed;
-        if (why.size() < 3) why.push_back(feed.title + ": " +
-                                        rss::describeFailure(result.status, static_cast<int>((millis() - feedStarted) / 1000)));
+      if (wasCut && byHand) {
+        // Skipped before anything usable came: not a failure the list should
+        // shout about, and its old posts stand.
+        ++skipped;
+        continue;
+      }
+      // Not read: a feed that did not answer, or sent nothing usable inside its
+      // share, is marked so the feeds list can say so.
+      feed.failed = true;
+      ++failed;
+      if (why.size() < 3) {
+        why.push_back(feed.title + ": " +
+                      (wasCut ? std::string("nothing usable in ") + std::to_string(rss::kFeedBudgetMs / 1000) + " s"
+                              : rss::describeFailure(result.status,
+                                                     static_cast<int>((millis() - feedStartedMs_) / 1000))));
       }
       continue;
     }
+    if (wasCut) ++cut;
     feed.failed = false;
     // A feed added before it had a name -- its host stands in -- takes the
     // name it gives itself.
@@ -621,12 +692,19 @@ int RssActivity::refreshAll() {
     for (rss::Post& post : result.posts) fresh.push_back(std::move(post));
   }
   busyStoppable_ = false;
-  LOG_INF("RSS", "%s refresh%s: %d of %d feeds read, %d failed%s", profile_.title, headless_ ? " on sleep" : "",
-          answered, count, failed, stopRefresh_ ? ", stopped" : "");
+  busyCanSkip_ = false;
+  LOG_INF("RSS", "%s refresh%s (%s): %d of %d feeds read, %d cut short, %d skipped, %d failed%s", profile_.title,
+          headless_ ? " on sleep" : "",
+          refreshScope_ == RefreshScope::Due ? "due" : refreshScope_ == RefreshScope::All ? "all" : "one", answered,
+          count, cut, skipped, failed, stopRefresh_ ? ", stopped" : "");
+  // Written even when nothing was read: the checked stamps are the order the
+  // next refresh follows.
   adopt(fresh);
   if (answered > 0) writeStamp();
   const bool stoppedByHand = stopRefresh_;
   stopRefresh_ = false;
+  refreshScope_ = RefreshScope::Due;
+  refreshFeed_ = -1;
   // Asleep there is nobody to tell; a stop by hand is not a failure.
   if (!headless_ && !stoppedByHand && answered == 0 && failed > 0) {
     std::string message = rss::refreshFailureMessage(count, why, failed);
@@ -761,6 +839,14 @@ void RssActivity::loop() {
       // The phone screen needs the radio, so the picker comes first when it is
       // down; the screen is drawn once there is an address to put in the code.
       ensureConnected(Pending::Phone);
+      break;
+    case rssui::ActionRefresh:
+      // FORK: what the list shows, read again now, fresh or not.
+      if (feedFilter_ >= 0) {
+        startRefresh(RefreshScope::One, feedFilter_);
+      } else {
+        startRefresh(RefreshScope::All, -1);
+      }
       break;
     case rssui::ActionPhoneDone:
       stopPhone();
@@ -1303,7 +1389,16 @@ void RssActivity::render(RenderLock&&) {
       if (busyStoppable_) {
         model.actionLabel = "STOP";
         model.action = rssui::ActionStopRefresh;
+        // FORK: one slow feed no longer holds the rest: SKIP keeps what it
+        // sent and goes on.
+        if (busyCanSkip_) {
+          model.secondaryLabel = "SKIP";
+          model.secondaryAction = rssui::ActionSkipFeed;
+        }
       }
+      // FORK: how much has come and how fast, repainted while it comes.
+      const netmeter::View meter = netmeter::snapshot();
+      model.meter = &meter;
       hnui::buildNotice(screen, model);
       what = "RSS busy";
       break;
@@ -1395,6 +1490,12 @@ void RssActivity::render(RenderLock&&) {
       model.windowCount = window;
       model.topIndex = topIndex_;
       model.selected = selected_;
+      // FORK: the way to read again, on every list that is read from the
+      // network. Over one feed it reads that feed; anywhere else, all of them.
+      if (!saved && !feeds_.empty()) {
+        model.bandActionLabel = "REFRESH";
+        model.bandAction = rssui::ActionRefresh;
+      }
       if (count == 0) {
         const rssui::Empty empty = rssui::emptyFor(tab_, !feeds_.empty(), feedFilter_ >= 0);
         model.emptyHeadline = empty.headline;

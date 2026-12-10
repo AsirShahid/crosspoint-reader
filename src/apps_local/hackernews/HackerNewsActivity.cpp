@@ -14,6 +14,7 @@
 #include "../../activities/network/WifiSelectionActivity.h"
 #include "../../components/UITheme.h"
 #include "../../network/HttpDownloader.h"
+#include "../../network/NetMeter.h"
 #include "../ClockFloor.h"
 #include "../Shelf.h"
 #include "../ShelfScreen.h"
@@ -1006,6 +1007,9 @@ void HackerNewsActivity::render(RenderLock&&) {
       model.headline = busyMessage_;
       // No control, deliberately: there is nothing to decide while a fetch is
       // in flight, and the next loop pass replaces this screen either way.
+      // FORK: but how much has come and how fast, while it comes.
+      const netmeter::View meter = netmeter::snapshot();
+      model.meter = &meter;
       hnui::buildNotice(screen, model);
       what = "HN busy";
       break;

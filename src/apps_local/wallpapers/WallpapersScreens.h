@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 
+#include "../../network/NetMeterCore.h"
 #include "../ui/ToyboxScreen.h"
 
 namespace wallpapersui {
@@ -207,6 +208,9 @@ struct FetchingModel {
   // progress bar may never go backwards without saying why.
   int phase = 0;       // 0 fetch, 1 unpack, 2 thumbnails
   int phaseCount = 3;  // how many such sweeps make one whole bar
+  // FORK: the wallpaper in hand's download (ui/ToyboxMeter.h): its bytes and
+  // speed under the set's bar. Null draws none.
+  const netmeter::View* meter = nullptr;
 };
 void buildFetching(toybox::Screen& screen, const FetchingModel& model);
 

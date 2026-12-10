@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "../ui/ToyboxIcons.h"
+#include "../ui/ToyboxMeter.h"
 #include "../ui/ToyboxText.h"
 #include "WallpapersCore.h"
 
@@ -1728,7 +1729,15 @@ void buildFetching(toybox::Screen& screen, const FetchingModel& model) {
     }
   }
 
-  drawProse(screen, fui::makeRect(left, static_cast<int16_t>(barY + 56), body.width, 200),
+  int16_t proseY = static_cast<int16_t>(barY + 56);
+  if (model.meter != nullptr) {
+    // FORK: the one in hand, under the bar for the set.
+    const int16_t meterH = toybox::meterHeight(screen.target(), screen.theme());
+    const int16_t meterY = static_cast<int16_t>(barY + 26 + toybox::kGutter * 2);
+    toybox::drawMeter(screen, fui::makeRect(left, meterY, body.width, meterH), *model.meter);
+    proseY = static_cast<int16_t>(meterY + meterH + toybox::kGutter * 2);
+  }
+  drawProse(screen, fui::makeRect(left, proseY, body.width, 200),
             "They go onto the card, not into the app. Press Back to stop; what has arrived is kept.",
             fui::TextAlign::Left);
 }

@@ -59,6 +59,8 @@ class HackerNewsActivity final : public Activity {
   void loop() override;
   void onExit() override;
   void render(RenderLock&&) override;
+  // FORK: the waiting screen draws the download meter (network/NetMeter.h).
+  bool drawsNetMeter() const override { return phase_ == Phase::Busy; }
 
  private:
   // What is on the screen right now.

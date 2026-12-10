@@ -937,6 +937,10 @@ std::string serializeFeeds(const std::vector<Feed>& feeds) {
     out += flatField(feed.title);
     out.push_back('\t');
     out.push_back(feed.failed ? '1' : '0');
+    // A fourth field: an older build reads the first three and ignores it, so
+    // the header stays at 1 and a rollback keeps the list.
+    out.push_back('\t');
+    out += std::to_string(feed.checked);
     out.push_back('\n');
   }
   return out;
@@ -952,6 +956,7 @@ bool parseFeeds(const std::string_view text, std::vector<Feed>& out) {
     feed.url = std::string(nextField(row, cursor));
     feed.title = std::string(nextField(row, cursor));
     feed.failed = nextField(row, cursor) == "1";
+    feed.checked = toUint(nextField(row, cursor));
     if (feed.url.empty()) return;
     if (feed.title.empty()) feed.title = hostOf(feed.url);
     for (const Feed& existing : out) {
@@ -960,6 +965,23 @@ bool parseFeeds(const std::string_view text, std::vector<Feed>& out) {
     if (static_cast<int>(out.size()) < kMaxFeeds) out.push_back(std::move(feed));
   });
   return true;
+}
+
+std::vector<int> refreshOrder(const std::vector<Feed>& feeds, const uint32_t now, const uint32_t freshSeconds) {
+  std::vector<int> order;
+  order.reserve(feeds.size());
+  for (size_t i = 0; i < feeds.size(); ++i) {
+    const uint32_t checked = feeds[i].checked;
+    // A stamp from the future is a clock that moved, not a fresh feed.
+    const bool fresh = now != 0 && freshSeconds > 0 && checked != 0 && checked <= now && now - checked < freshSeconds;
+    if (!fresh) order.push_back(static_cast<int>(i));
+  }
+  if (now == 0) return order;
+  // Stable, so feeds never read keep their list order among themselves.
+  std::stable_sort(order.begin(), order.end(), [&feeds](const int a, const int b) {
+    return feeds[static_cast<size_t>(a)].checked < feeds[static_cast<size_t>(b)].checked;
+  });
+  return order;
 }
 
 std::string serializePosts(const std::vector<Post>& posts) {

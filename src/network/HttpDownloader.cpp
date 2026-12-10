@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "DeviceReport.h"
+#include "NetMeter.h"
 #include "RadioRecovery.h"
 #include "WifiPowerSaveGuard.h"
 
@@ -138,14 +139,29 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
                                            size_t* bytesOut = nullptr, const bool downgradeRedirectsToHttp = false) {
   if (!openRequest("fetch", url)) return HttpDownloader::HTTP_ERROR;
   WifiPowerSaveGuard psGuard;
+  // FORK: the download meter and its log lines (NetMeter.h).
+  netmeter::Transfer meter(url.c_str(), "HTTP");
   freeink::FetchOptions options;
   options.redirectToHttp = downgradeRedirectsToHttp;
 
   AbortPoll abortPoll(sink.progress, cancelFlag);
   freeink::FetchSink tracked = sink;
-  if (abortPoll.reportsProgress()) {
-    tracked.progress = [&abortPoll](const size_t bytes, const size_t total) { abortPoll.progressed(bytes, total); };
+  tracked.write = [&sink](const uint8_t* data, const size_t len) {
+    if (!sink.write(data, len)) return false;
+    netmeter::bytes(len);
+    return true;
+  };
+  if (sink.rewind) {
+    tracked.rewind = [&sink] {
+      netmeter::rewound();
+      return sink.rewind();
+    };
   }
+  const bool reports = abortPoll.reportsProgress();
+  tracked.progress = [&abortPoll, reports](const size_t bytes, const size_t total) {
+    netmeter::total(total);
+    if (reports) abortPoll.progressed(bytes, total);
+  };
 
   bool answeredBySameOrigin = true;
   const auto attempt = [&]() {
@@ -154,6 +170,7 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
       url, options,
       [&](freeink::SecureHttpClient& http, const bool sameOrigin) {
         answeredBySameOrigin = sameOrigin;
+        netmeter::attempt();
         applyCommonClientSetup(http, url, sameOrigin);
         // Credentials and caller headers stay with the starting origin; a
         // redirect elsewhere (or to plain http) gets neither.
@@ -164,7 +181,10 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
         LOG_DBG("HTTP", "wolfSSL GET: %s (heap %u, max block %u)", url.c_str(), (unsigned)ESP.getFreeHeap(),
                 (unsigned)ESP.getMaxAllocHeap());
       },
-      tracked, [&abortPoll] { return abortPoll(); });
+      tracked, [&abortPoll] {
+        netmeter::tick();
+        return abortPoll();
+      });
   };
   freeink::FetchResult result = attempt();
   // No response at all (status -1: DNS, connect or TLS never answered). The link
@@ -182,6 +202,11 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
   if (bytesOut) *bytesOut = result.bytes;
   // FetchResult::status is -1 when no response arrived (bad URL, DNS, connect, TLS).
   closeRequest(url, result.status, answeredBySameOrigin);
+  meter.finish(result.status, result.aborted    ? "cancelled"
+                              : result.stopped  ? "ended by the reader"
+                              : result.complete ? "complete"
+                              : result.status < 0 ? "no answer"
+                                                  : "cut short");
 
   if (result.aborted) return HttpDownloader::ABORTED;
   if (result.stopped) return HttpDownloader::FILE_ERROR;
@@ -246,6 +271,7 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
     return false;
   }
   WifiPowerSaveGuard psGuard;
+  netmeter::Transfer meter(url.c_str(), "HTTP");
   std::string current = url;
   const std::string startOrigin = freeink::fetchOrigin(url);
   int status = 0;
@@ -273,14 +299,17 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
     if (!options.acceptLanguage.empty()) http.addHeader("Accept-Language", options.acceptLanguage);
 
     LOG_DBG("HTTP", "wolfSSL GET: %s", current.c_str());
+    netmeter::attempt();
     status = http.GET([&](const uint8_t* data, size_t len) {
       const int st = http.getStatus();
       const bool wanted = (st >= 200 && st < 300) || (options.captureErrorBody && st == 401);
       if (!wanted) return true;  // redirect or error body: drain
+      if (http.hasContentLength()) netmeter::total(http.getContentLength());
       if (!onData(data, len)) {
         sinkStopped = true;
         return false;
       }
+      netmeter::bytes(len);
       return true;
     });
     if (options.wwwAuthenticateOut) *options.wwwAuthenticateOut = http.getCombinedHeader("www-authenticate");
@@ -292,6 +321,7 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
     break;
   }
   closeRequest(url, status, freeink::fetchOrigin(current) == startOrigin);
+  meter.finish(status, sinkStopped ? "ended by the reader" : (status >= 200 && status < 300) ? "complete" : "failed");
   if (options.statusOut) *options.statusOut = g_lastStatus;
   return status >= 200 && status < 300 && !sinkStopped;
 }
@@ -304,6 +334,7 @@ bool HttpDownloader::postForm(const std::string& url, const std::string& formBod
     return false;
   }
   WifiPowerSaveGuard psGuard;
+  netmeter::Transfer meter(url.c_str(), "POST");
   freeink::SecureHttpClient http;
   if (!http.begin(url)) {
     LOG_ERR("HTTP", "bad URL: %s", url.c_str());
@@ -311,6 +342,7 @@ bool HttpDownloader::postForm(const std::string& url, const std::string& formBod
     return false;
   }
   applyCommonClientSetup(http, url, /*sameOrigin=*/true);
+  netmeter::attempt();
   http.addHeader("Content-Type", "application/x-www-form-urlencoded");
   LOG_DBG("HTTP", "wolfSSL POST: %s", url.c_str());
   const int status = http.sendRequest("POST", reinterpret_cast<const uint8_t*>(formBody.data()), formBody.size(),
@@ -318,9 +350,11 @@ bool HttpDownloader::postForm(const std::string& url, const std::string& formBod
                                         const size_t room =
                                             MAX_RESPONSE_BYTES - std::min(outResponse.size(), MAX_RESPONSE_BYTES);
                                         outResponse.append(reinterpret_cast<const char*>(data), std::min(len, room));
+                                        netmeter::bytes(len);
                                         return true;
                                       });
   closeRequest(url, status, /*sameOrigin=*/true);
+  meter.finish(status, (status >= 200 && status < 300) ? "complete" : "failed");
   if (statusOut) *statusOut = g_lastStatus;
   return status >= 200 && status < 300;
 }
@@ -331,6 +365,7 @@ HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url,
   LOG_DBG("HTTP", "POST download: %s -> %s", url.c_str(), destPath.c_str());
   if (!openRequest("POST", url)) return HTTP_ERROR;
   WifiPowerSaveGuard psGuard;
+  netmeter::Transfer meter(url.c_str(), "POST");
 
   const std::string partPath = destPath + ".part";
   Storage.remove(partPath.c_str());
@@ -346,6 +381,7 @@ HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url,
     return HTTP_ERROR;
   }
   applyCommonClientSetup(http, url, /*sameOrigin=*/true);
+  netmeter::attempt();
   http.addHeader("Content-Type", contentType);
 
   AbortPoll abortPoll(progress, cancelFlag);
@@ -361,11 +397,19 @@ HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url,
           return false;
         }
         downloaded += len;
-        if (http.hasContentLength()) abortPoll.progressed(downloaded, http.getContentLength());
+        netmeter::bytes(len);
+        if (http.hasContentLength()) {
+          netmeter::total(http.getContentLength());
+          abortPoll.progressed(downloaded, http.getContentLength());
+        }
         return true;
       },
-      [&abortPoll] { return abortPoll(); });
+      [&abortPoll] {
+        netmeter::tick();
+        return abortPoll();
+      });
   closeRequest(url, status, /*sameOrigin=*/true);
+  meter.finish(status, http.aborted() ? "cancelled" : (status >= 200 && status < 300) ? "complete" : "failed");
   // Close before any remove() on the same path; DESTRUCTOR_CLOSES_FILE would
   // otherwise close only after the remove.
   if (file.isOpen()) file.close();

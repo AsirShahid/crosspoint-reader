@@ -146,6 +146,8 @@ class ActivityManager {
   void popActivity();
 
   bool preventAutoSleep() const;
+  // The activity on screen draws the download meter (Activity::drawsNetMeter).
+  bool currentDrawsNetMeter() const;
   bool requiresExclusiveStorageLoop() const;
   bool isReaderActivity() const;
 

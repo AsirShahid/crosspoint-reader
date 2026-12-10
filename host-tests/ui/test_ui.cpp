@@ -16462,12 +16462,153 @@ void testRssEmptyStates() {
   // The saved shelf empty is complete, not a fault: no control.
   CHECK(rssui::emptyFor(rssui::Tab::Saved, true, false).action == fui::NO_ACTION);
   CHECK(rssui::emptyFor(rssui::Tab::Saved, false, false).action == fui::NO_ACTION);
-  // Feeds that have no posts yet, and one narrowed feed with none, say so
-  // without offering to add what is already there.
-  CHECK(rssui::emptyFor(rssui::Tab::All, true, false).action == fui::NO_ACTION);
-  CHECK(rssui::emptyFor(rssui::Tab::Feeds, true, true).action == fui::NO_ACTION);
+  // FORK (2026-12-10): feeds that have no posts yet, and one narrowed feed
+  // with none, offer to read again -- never to add what is already there. The
+  // sentence alone left the way to do it unsaid ("I don't see a way to refetch
+  // these").
+  CHECK(rssui::emptyFor(rssui::Tab::All, true, false).action == rssui::ActionRefresh);
+  CHECK(rssui::emptyFor(rssui::Tab::Feeds, true, true).action == rssui::ActionRefresh);
   CHECK(std::string(rssui::emptyFor(rssui::Tab::Feeds, true, true).headline) !=
         rssui::emptyFor(rssui::Tab::All, true, false).headline);
+  // The narrowed one's button reads whole and answers.
+  const rssui::Empty one = rssui::emptyFor(rssui::Tab::Feeds, true, true);
+  rssui::ListModel narrowed;
+  narrowed.tab = rssui::Tab::Feeds;
+  narrowed.narrowed = true;
+  narrowed.title = "Hardwood Paroxysm";
+  narrowed.emptyHeadline = one.headline;
+  narrowed.emptyMessage = one.message;
+  narrowed.emptyActionLabel = one.actionLabel;
+  narrowed.emptyAction = one.action;
+  Rendered empty;
+  buildRssPosts(empty, narrowed);
+  CHECK(drewText(empty, "NOTHING HERE"));
+  CHECK(drewLabelWhole(empty, "REFRESH THIS FEED"));
+  bool refresh = false;
+  for (int y = 0; y < device().height && !refresh; ++y) refresh = empty.tap(240, y).action == rssui::ActionRefresh;
+  CHECK(refresh);
+}
+
+void testRssBandRefreshChip() {
+  // FORK (2026-12-10): REFRESH on the band of the posts and the feeds lists,
+  // and over one narrowed feed with a long name, whole and tappable, with the
+  // rows still all reachable under it.
+  RssRows rows(0, 3, false);
+  const char* titles[] = {"HOOPS", "FEEDS", "Josh Lloyd: Locked On"};
+  for (int which = 0; which < 3; ++which) {
+    rssui::ListModel model;
+    model.tab = which == 0 ? rssui::Tab::All : rssui::Tab::Feeds;
+    model.narrowed = which == 2;
+    model.title = titles[which];
+    model.items = rows.items.data();
+    model.count = 3;
+    model.windowCount = 3;
+    model.bandActionLabel = "REFRESH";
+    model.bandAction = rssui::ActionRefresh;
+    Rendered out;
+    if (which == 1) {
+      buildRssFeeds(out, model);
+    } else {
+      buildRssPosts(out, model);
+    }
+    CHECK(!out.interactions.overflowed());
+    CHECK(drewLabelWhole(out, "REFRESH"));
+    bool chip = false;
+    for (int y = 0; y < toybox::kBodyTop && !chip; ++y) {
+      for (int x = device().width / 2; x < device().width && !chip; x += 2) {
+        chip = out.tap(x, y).action == rssui::ActionRefresh;
+      }
+    }
+    CHECK(chip);
+    bool row = false;
+    for (int y = toybox::kBodyTop; y < device().height && !row; ++y) {
+      const fui::ActionId action = out.tap(240, y).action;
+      row = action == rssui::ActionOpenPost || action == rssui::ActionOpenFeed;
+    }
+    CHECK(row);
+  }
+  // SAVED is read off the card: the activity sets no chip, and none is drawn.
+  rssui::ListModel saved;
+  saved.tab = rssui::Tab::Saved;
+  saved.title = "SAVED";
+  saved.items = rows.items.data();
+  saved.count = 3;
+  saved.windowCount = 3;
+  Rendered out;
+  buildRssPosts(out, saved);
+  CHECK(!drewText(out, "REFRESH"));
+}
+
+void testRssRefreshSkipAndMeter() {
+  // FORK (2026-12-10): a feed trickling in no longer holds every feed behind
+  // it. SKIP sits beside STOP, both whole and both answering, and the meter
+  // says how much has come and how fast between the message and the controls.
+  netmeter::View view;
+  view.active = true;
+  view.receiving = true;
+  std::snprintf(view.host, sizeof(view.host), "%s", "www.teamziller.com");
+  view.bytes = 38u * 1024u;
+  view.total = 100u * 1024u;
+  view.rateBps = 3174;
+  view.elapsedMs = 12000;
+  view.quietMs = 200;
+  view.attempts = 1;
+  hnui::NoticeModel model;
+  model.band = "HOOPS";
+  model.headline = "REFRESHING";
+  model.message = "Tom Ziller\n2 of 9";
+  model.actionLabel = "STOP";
+  model.action = rssui::ActionStopRefresh;
+  model.secondaryLabel = "SKIP";
+  model.secondaryAction = rssui::ActionSkipFeed;
+  model.meter = &view;
+  Rendered out;
+  buildHnNotice(out, model);
+  CHECK(!out.interactions.overflowed());
+  CHECK(drewLabelWhole(out, "STOP"));
+  CHECK(drewLabelWhole(out, "SKIP"));
+  bool stop = false;
+  bool skip = false;
+  for (int y = 0; y < device().height; ++y) {
+    for (int x = 8; x < device().width; x += 16) {
+      const fui::ActionId action = out.tap(x, y).action;
+      stop = stop || action == rssui::ActionStopRefresh;
+      skip = skip || action == rssui::ActionSkipFeed;
+    }
+  }
+  CHECK(stop);
+  CHECK(skip);
+  CHECK(drewLabelWhole(out, "38 KB of 100 KB at 3.1 KB/s"));
+  const FakeTarget::TextRun* meterLine = out.target.find("38 KB of 100 KB at 3.1 KB/s");
+  const FakeTarget::TextRun* message = out.target.find("Tom Ziller");
+  CHECK(meterLine != nullptr && message != nullptr);
+  if (meterLine != nullptr && message != nullptr) {
+    // Below the message's own text, above the row of controls.
+    CHECK(message->rect.y < meterLine->rect.y);
+    CHECK(meterLine->rect.y + meterLine->rect.height <= device().height - toybox::kMargin - toybox::kPillHeight);
+    CHECK(meterLine->color == fui::Color::Black);
+  }
+  // Nothing running: no line, and the screen is otherwise the same.
+  netmeter::View idle;
+  model.meter = &idle;
+  Rendered quiet;
+  buildHnNotice(quiet, model);
+  CHECK(!drewText(quiet, "KB"));
+  CHECK(drewLabelWhole(quiet, "SKIP"));
+  // A single control still spans the row, as every notice before this drew it.
+  hnui::NoticeModel single;
+  single.headline = "REFRESHING";
+  single.actionLabel = "STOP";
+  single.action = rssui::ActionStopRefresh;
+  Rendered one;
+  buildHnNotice(one, single);
+  bool left = false;
+  bool right = false;
+  for (int y = 0; y < device().height; ++y) {
+    left = left || one.tap(toybox::kMargin + 4, y).action == rssui::ActionStopRefresh;
+    right = right || one.tap(device().width - toybox::kMargin - 4, y).action == rssui::ActionStopRefresh;
+  }
+  CHECK(left && right);
 }
 
 void testRssPhoneScreen() {
@@ -18310,6 +18451,8 @@ int main() {
   testRssSegments();
   testRssFeedsScreen();
   testRssEmptyStates();
+  testRssBandRefreshChip();
+  testRssRefreshSkipAndMeter();
   testRssPhoneScreen();
   testRssReaderHasNoSecondView();
   testRssRefreshCarriesAWayOut();

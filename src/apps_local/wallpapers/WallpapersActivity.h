@@ -70,6 +70,8 @@ class WallpapersActivity final : public Activity {
   void onEnter() override;
   void loop() override;
   void render(RenderLock&&) override;
+  // FORK: the fetch screen draws the download meter (network/NetMeter.h).
+  bool drawsNetMeter() const override { return view_ == View::Fetching; }
 
  private:
   // A wallpaper scaled down to a cell: a 1-bpp bit buffer (set bit = ink) plus

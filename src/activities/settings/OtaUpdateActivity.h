@@ -21,6 +21,9 @@ class OtaUpdateActivity : public Activity {
 
   State state = WIFI_SELECTION;
   unsigned int lastUpdaterPercentage = UNINITIALIZED_PERCENTAGE;
+  // FORK: when the download meter's line was last painted. The 2% gate below
+  // lets a repaint through on this clock too, so a stall shows as one.
+  unsigned long lastMeterPaintMs = 0;
   OtaUpdater updater;
   // Optional detail line shown under the generic "Update failed" heading.
   // Points into the i18n string table (flash-resident, so no lifetime concern);
@@ -43,6 +46,8 @@ class OtaUpdateActivity : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
+  // FORK: the check and the image download draw the meter's line (NetMeter.h).
+  bool drawsNetMeter() const override { return state == CHECKING_FOR_UPDATE || state == UPDATE_IN_PROGRESS; }
   bool preventAutoSleep() override { return state == CHECKING_FOR_UPDATE || state == UPDATE_IN_PROGRESS; }
   bool skipLoopDelay() override { return true; }  // Prevent power-saving mode
 };

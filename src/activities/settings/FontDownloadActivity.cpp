@@ -27,6 +27,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/HttpDownloader.h"
+#include "network/NetMeter.h"
 
 namespace fui = freeink::ui;
 
@@ -1066,6 +1067,13 @@ void FontDownloadActivity::render(RenderLock&& lock) {
         renderer,
         Rect{metrics.contentSidePadding, barY, pageWidth - metrics.contentSidePadding * 2, metrics.progressBarHeight},
         static_cast<int>(progress * 100), 100);
+    // FORK: the speed, or that nothing is arriving (NetMeter.h).
+    char meterLine[72];
+    netmeter::describe(netmeter::snapshot(), meterLine, sizeof(meterLine));
+    if (meterLine[0] != '\0') {
+      renderer.drawCenteredText(SMALL_FONT_ID, barY + metrics.progressBarHeight + lineHeight + metrics.verticalSpacing * 2,
+                                meterLine);
+    }
 
     const auto labels = mappedInput.mapLabels(tr(STR_CANCEL), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

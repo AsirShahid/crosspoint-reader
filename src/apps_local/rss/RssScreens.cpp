@@ -31,10 +31,23 @@ int16_t scrollRoom(const fui::ThemeTokens& tokens) {
   return static_cast<int16_t>(tokens.listScrollWidth + tokens.listScrollInset + tokens.listScrollGap);
 }
 
-void chrome(toybox::Screen& screen, const char* title) {
+void chrome(toybox::Screen& screen, const char* title, const char* trailingLabel = nullptr,
+            const fui::ActionId trailingAction = fui::NO_ACTION) {
   fui::HeaderProps header;
   header.title = title;
   header.borderEdges = fui::EdgesNone;
+  if (trailingLabel != nullptr && trailingAction != fui::NO_ACTION) {
+    // Hacker News's band chip (and Weather's DONE): a word in an outlined pill,
+    // so a tappable thing on the band looks like one.
+    header.trailingLabel = trailingLabel;
+    header.trailingText = screen.theme().smallText;
+    header.trailingText.color = fui::Color::White;
+    header.trailingText.align = fui::TextAlign::Center;
+    header.trailingText.maxLines = 1;
+    header.trailingAction = trailingAction;
+    header.trailingStyles = toybox::bandOutlineStyles();
+    header.trailingRadius = toybox::kPillRadius / 2;
+  }
   toybox::absoluteChrome(screen);
   toybox::headerBand(screen, header);
   screen.insetContent(fui::Insets{toybox::kGutter * 3, toybox::kMargin, toybox::kMargin, toybox::kMargin});
@@ -177,18 +190,25 @@ Empty emptyFor(const Tab tab, const bool haveFeeds, const bool oneFeed) {
     empty.action = ActionAddFeeds;
     return empty;
   }
+  // FORK: both of these can be cured by reading again, so both offer it. The
+  // sentence alone left the way to do that unsaid (Asir, 2026-12-09: "I don't
+  // see a way to refetch these").
   if (oneFeed) {
     empty.headline = "NOTHING HERE";
     empty.message = "This feed had no posts when it was last read.";
+    empty.actionLabel = "REFRESH THIS FEED";
+    empty.action = ActionRefresh;
     return empty;
   }
   empty.headline = "NOTHING YET";
-  empty.message = "Feeds are read each time RSS opens, over Wi-Fi.";
+  empty.message = "Feeds are read when the app opens, over Wi-Fi.";
+  empty.actionLabel = "REFRESH";
+  empty.action = ActionRefresh;
   return empty;
 }
 
 void buildPosts(toybox::Screen& screen, const ListModel& model) {
-  chrome(screen, model.title);
+  chrome(screen, model.title, model.bandActionLabel, model.bandAction);
   segments(screen, model.tab, model.narrowed);
   if (model.count <= 0) {
     hnui::emptyBlock(screen, model.emptyHeadline, model.emptyMessage, model.emptyActionLabel, model.emptyAction);
@@ -198,7 +218,7 @@ void buildPosts(toybox::Screen& screen, const ListModel& model) {
 }
 
 void buildFeeds(toybox::Screen& screen, const ListModel& model) {
-  chrome(screen, model.title);
+  chrome(screen, model.title, model.bandActionLabel, model.bandAction);
   segments(screen, model.tab, model.narrowed);
   if (model.count <= 0) {
     hnui::emptyBlock(screen, model.emptyHeadline, model.emptyMessage, model.emptyActionLabel, model.emptyAction);

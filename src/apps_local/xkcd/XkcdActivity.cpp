@@ -13,6 +13,7 @@
 #include "../../SilentRestart.h"
 #include "../../activities/network/WifiSelectionActivity.h"
 #include "../../network/HttpDownloader.h"
+#include "../../network/NetMeter.h"
 #include "../Shelf.h"
 #include "../ui/Toybox.h"
 #include "../ui/ToyboxTheme.h"
@@ -1412,6 +1413,9 @@ void XkcdActivity::render(RenderLock&&) {
       model.detail = noticeBody_;
       model.actionLabel = noticeAction_;
       model.action = noticeActionId_;
+      // FORK: while a transfer runs, how much and how fast.
+      const netmeter::View meter = netmeter::snapshot();
+      if (meter.active) model.meter = &meter;
       xkcdui::buildNotice(screen, model);
       break;
     }

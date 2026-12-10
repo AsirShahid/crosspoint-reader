@@ -3,6 +3,7 @@
 #include <FreeInkUIIcon.h>
 
 #include "../ui/ToyboxIcons.h"
+#include "../ui/ToyboxMeter.h"
 #include "../ui/ToyboxText.h"
 
 namespace hnui {
@@ -419,12 +420,34 @@ void buildNotice(toybox::Screen& screen, const NoticeModel& model) {
   // screen drew none.
   const bool hasAction = model.actionLabel != nullptr && model.action != fui::NO_ACTION;
   if (hasAction) {
+    const int16_t rowY = static_cast<int16_t>(device.height - toybox::kMargin - toybox::kPillHeight);
+    const bool hasSecondary = model.secondaryLabel != nullptr && model.secondaryAction != fui::NO_ACTION;
+    int16_t x = toybox::kMargin;
+    int16_t primaryWidth = width;
+    if (hasSecondary) {
+      // Two halves of the one row, the gutter between them.
+      const int16_t half = static_cast<int16_t>((width - toybox::kGutter) / 2);
+      fui::ButtonProps secondary;
+      secondary.label = model.secondaryLabel;
+      secondary.action = model.secondaryAction;
+      screen.button(secondary, fui::makeRect(x, rowY, half, toybox::kPillHeight));
+      x = static_cast<int16_t>(x + half + toybox::kGutter);
+      primaryWidth = static_cast<int16_t>(toybox::kMargin + width - x);
+    }
     fui::ButtonProps action;
     action.label = model.actionLabel;
     action.action = model.action;
-    screen.button(action, fui::makeRect(toybox::kMargin,
-                                        static_cast<int16_t>(device.height - toybox::kMargin - toybox::kPillHeight),
-                                        width, toybox::kPillHeight));
+    screen.button(action, fui::makeRect(x, rowY, primaryWidth, toybox::kPillHeight));
+  }
+
+  // The meter sits on the controls, or on the foot of the panel when there are
+  // none, and is taken before the message so the message wraps above it.
+  int16_t meterTop = 0;
+  if (model.meter != nullptr) {
+    const int16_t meterH = toybox::meterHeight(screen.target(), screen.theme());
+    const int16_t below = hasAction ? static_cast<int16_t>(toybox::kPillHeight + toybox::kGutter) : 0;
+    meterTop = static_cast<int16_t>(device.height - toybox::kMargin - below - meterH);
+    toybox::drawMeter(screen, fui::makeRect(toybox::kMargin, meterTop, width, meterH), *model.meter);
   }
 
   // Everything else stacks from the top. A block floating with equal slack
@@ -459,7 +482,8 @@ void buildNotice(toybox::Screen& screen, const NoticeModel& model) {
     // Through textArea because it wraps and centeredText does not: the first
     // build of this screen showed "This link is not a page of tex" and stopped.
     const int16_t reserved = hasAction ? static_cast<int16_t>(toybox::kPillHeight + toybox::kGutter) : 0;
-    const int16_t bottom = static_cast<int16_t>(device.height - toybox::kMargin - reserved);
+    const int16_t bottom = model.meter != nullptr ? static_cast<int16_t>(meterTop - toybox::kGutter)
+                                                  : static_cast<int16_t>(device.height - toybox::kMargin - reserved);
     fui::TextAreaProps message;
     message.text = model.message;
     message.showCaret = false;

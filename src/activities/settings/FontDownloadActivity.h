@@ -41,6 +41,8 @@ class FontDownloadActivity final : public UiListActivity {
            state_ == COMPLETE || state_ == ERROR;
   }
   bool skipLoopDelay() override { return true; }
+  // FORK: the font list and each file draw the download meter's line.
+  bool drawsNetMeter() const override { return state_ == LOADING_MANIFEST || state_ == DOWNLOADING; }
 
  private:
   enum State {

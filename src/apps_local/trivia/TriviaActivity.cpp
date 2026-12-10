@@ -15,6 +15,7 @@
 #include "../../activities/network/WifiSelectionActivity.h"
 #include "../../components/UITheme.h"
 #include "../../network/HttpDownloader.h"
+#include "../../network/NetMeter.h"
 #include "../Shelf.h"
 #include "../bridge/BridgeHttp.h"
 #include "../ui/ToyboxFonts.h"
@@ -1140,6 +1141,8 @@ void TriviaActivity::render(RenderLock&&) {
       model.secondAction = noticeSecondId_;
       model.thirdLabel = noticeThird_;
       model.thirdAction = noticeThirdId_;
+      const netmeter::View meter = netmeter::snapshot();
+      if (meter.active) model.meter = &meter;
       triviaui::buildNotice(screen, model);
       break;
     }

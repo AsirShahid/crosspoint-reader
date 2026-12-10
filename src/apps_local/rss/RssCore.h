@@ -48,6 +48,14 @@ constexpr size_t kMaxLinkBytes = 1024;
 // A web page is read only as far as its <head>, looking for the feed it names.
 // Some heads carry a hundred kilobytes of inline style before that line.
 constexpr size_t kMaxPageBytes = 512u * 1024u;
+// FORK: one feed's share of a refresh. A feed still coming in after this is cut
+// where it is: the posts read so far are kept, and the refresh moves on. The
+// Ringer took 64 s for 215 KB and teamziller.com 194 s for 38 KB on the X4 Pro
+// (device log, 2026-12-09), and each held every feed behind it.
+constexpr uint32_t kFeedBudgetMs = 45000;
+// FORK: opening the app refreshes only the feeds not read in this long. A list
+// read a minute ago is read again only when asked (the REFRESH chip).
+constexpr uint32_t kFreshOnOpenSeconds = 30u * 60u;
 
 // --- The model -----------------------------------------------------------
 
@@ -59,6 +67,12 @@ struct Feed {
   std::string title;
   // The last refresh did not arrive. Its posts are the previous ones.
   bool failed = false;
+  // FORK: when a refresh last finished with this feed, Unix seconds: read,
+  // failed, cut short or skipped -- anything but a STOP, which leaves it as it
+  // was. 0 is never, or no trusted clock then. Orders the next refresh
+  // (refreshOrder) so it starts where the last one did not reach, instead of
+  // at the top of the list every time.
+  uint32_t checked = 0;
 };
 
 // Where a post's words are.
@@ -238,6 +252,13 @@ int unreadCount(const std::vector<Post>& posts, const ReadSet& read, std::string
 
 std::string serializeFeeds(const std::vector<Feed>& feeds);
 bool parseFeeds(std::string_view text, std::vector<Feed>& out);
+
+// FORK: the feeds a refresh reads, as indices into `feeds`, in the order it
+// reads them: never-checked feeds first in list order, then the longest
+// unchecked first. With `freshSeconds` above 0, a feed checked less than that
+// long before `now` is left out. With no clock (`now` 0) every feed, in list
+// order, because no age can be trusted.
+std::vector<int> refreshOrder(const std::vector<Feed>& feeds, uint32_t now, uint32_t freshSeconds);
 
 std::string serializePosts(const std::vector<Post>& posts);
 bool parsePosts(std::string_view text, std::vector<Post>& out);

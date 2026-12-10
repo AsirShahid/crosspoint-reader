@@ -31,6 +31,9 @@ class XkcdActivity final : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
+  // FORK: updates and the pack download wait on these two views, which draw
+  // the download meter while a transfer runs (network/NetMeter.h).
+  bool drawsNetMeter() const override { return view_ == View::Updating || view_ == View::Notice; }
 
  private:
   enum class View : uint8_t { Menu, List, Reader, Alt, Notice, Updating, Number };

@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <string>
 
+#include "../ui/ToyboxMeter.h"
 #include "../ui/ToyboxText.h"
 
 namespace xkcdui {
@@ -584,7 +585,19 @@ void buildNotice(toybox::Screen& screen, const NoticeModel& model) {
   detail.text = model.detail;
   detail.style = owned(screen.theme().bodyText, fui::TextAlign::Left);
   detail.showCaret = false;
-  screen.textArea(detail, static_cast<int16_t>(screen.body().height - toybox::kPillHeight - toybox::kGutter));
+  const int16_t meterH = model.meter != nullptr ? toybox::meterHeight(screen.target(), screen.theme()) : 0;
+  const int16_t meterRoom = model.meter != nullptr ? static_cast<int16_t>(meterH + toybox::kGutter) : 0;
+  screen.textArea(detail,
+                  static_cast<int16_t>(screen.body().height - toybox::kPillHeight - toybox::kGutter - meterRoom));
+  if (model.meter != nullptr) {
+    const fui::Rect safe = screen.frame().safeRect();
+    toybox::drawMeter(screen,
+                      fui::makeRect(static_cast<int16_t>(safe.x + toybox::kMargin),
+                                    static_cast<int16_t>(safe.bottom() - toybox::kMargin - toybox::kPillHeight -
+                                                         toybox::kGutter - meterH),
+                                    static_cast<int16_t>(safe.width - toybox::kMargin * 2), meterH),
+                      *model.meter);
+  }
 
   if (model.actionLabel != nullptr) {
     const fui::Rect safe = screen.frame().safeRect();

@@ -551,6 +551,12 @@ const char* ActivityManager::currentActivityName() const {
   return currentActivity ? currentActivity->name.c_str() : "";
 }
 
+bool ActivityManager::currentDrawsNetMeter() const {
+  // Not a pending replacement: it has drawn nothing yet, so there is no meter
+  // on the glass to keep current.
+  return currentActivity && !pendingActivity && currentActivity->drawsNetMeter();
+}
+
 bool ActivityManager::requiresExclusiveStorageLoop() const {
   return currentActivity && currentActivity->requiresExclusiveStorageLoop();
 }

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <string>
 
+#include "../ui/ToyboxMeter.h"
 #include "../ui/ToyboxText.h"
 
 namespace instapaperui {
@@ -386,12 +387,26 @@ void buildNotice(toybox::Screen& screen, const NoticeModel& model) {
     // Through textArea because it wraps and centeredText does not.
     const int16_t reserved =
         model.actionLabel != nullptr ? static_cast<int16_t>(toybox::kPillHeight + toybox::kGutter) : 0;
-    const int16_t bottom = static_cast<int16_t>(device.height - toybox::kMargin - reserved);
+    const int16_t meterRoom =
+        model.meter != nullptr
+            ? static_cast<int16_t>(toybox::meterHeight(screen.target(), screen.theme()) + toybox::kGutter)
+            : 0;
+    const int16_t bottom = static_cast<int16_t>(device.height - toybox::kMargin - reserved - meterRoom);
     fui::TextAreaProps message;
     message.text = model.message;
     message.showCaret = false;
     message.style = screen.theme().bodyText;
     fui::textArea(screen.frame(), fui::makeRect(toybox::kMargin, y, width, static_cast<int16_t>(bottom - y)), message);
+  }
+  if (model.meter != nullptr) {
+    const int16_t reserved =
+        model.actionLabel != nullptr ? static_cast<int16_t>(toybox::kPillHeight + toybox::kGutter) : 0;
+    const int16_t meterH = toybox::meterHeight(screen.target(), screen.theme());
+    toybox::drawMeter(screen,
+                      fui::makeRect(toybox::kMargin,
+                                    static_cast<int16_t>(device.height - toybox::kMargin - reserved - meterH), width,
+                                    meterH),
+                      *model.meter);
   }
 }
 

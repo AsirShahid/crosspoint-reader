@@ -48,6 +48,11 @@ class Activity {
 
   virtual bool skipLoopDelay() { return false; }
   virtual bool preventAutoSleep() { return false; }
+  // FORK: true while the screen on the glass draws the download meter
+  // (network/NetMeter.h). A download holds the loop, so the deferred repaint
+  // never comes; the meter asks for an immediate one every few seconds while
+  // this is true, and only then.
+  virtual bool drawsNetMeter() const { return false; }
   // Exclusive storage activities suspend global controls and normal activity
   // transitions so no filesystem code races a raw SD-card owner.
   virtual bool requiresExclusiveStorageLoop() const { return false; }

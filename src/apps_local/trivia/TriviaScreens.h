@@ -15,6 +15,7 @@
 // is therefore placed by its box, never ink-centred; only the all-caps chrome
 // uses inkCentred.
 
+#include "../../network/NetMeterCore.h"
 #include "../ui/ToyboxScreen.h"
 #include "TriviaCore.h"
 
@@ -104,6 +105,9 @@ struct NoticeModel {
   fui::ActionId secondAction = 0;
   const char* thirdLabel = nullptr;
   fui::ActionId thirdAction = 0;
+  // FORK: the download meter (ui/ToyboxMeter.h), under the body. Null draws
+  // none.
+  const netmeter::View* meter = nullptr;
 };
 
 // The WHY? list. Labels and their wire values are supplied by the activity, so

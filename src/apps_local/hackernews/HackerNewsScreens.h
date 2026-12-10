@@ -23,6 +23,7 @@
 
 #include <string>
 
+#include "../../network/NetMeterCore.h"
 #include "../ui/ToyboxScreen.h"
 #include "../ui/ToyboxWrappedText.h"
 
@@ -235,6 +236,17 @@ struct NoticeModel {
   // of it. That was the state a failed article fetch left the app in.
   const char* actionLabel = nullptr;
   fui::ActionId action = fui::NO_ACTION;
+  // FORK: a second control, drawn to the left of the first and sharing its row
+  // (RSS's SKIP beside STOP). The same both-or-nothing rule, and only drawn
+  // when the first one is.
+  const char* secondaryLabel = nullptr;
+  fui::ActionId secondaryAction = fui::NO_ACTION;
+  // FORK: the download meter (network/NetMeter.h) under the message: one line
+  // saying how much has come and how fast, or that nothing is arriving, and a
+  // bar under it when the server gave the size. Set it on every notice that
+  // waits on a download, active or not, so the room it takes never moves the
+  // message between frames. Null draws nothing and reserves nothing.
+  const netmeter::View* meter = nullptr;
 };
 
 void buildNotice(toybox::Screen& screen, const NoticeModel& model);

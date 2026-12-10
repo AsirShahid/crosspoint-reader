@@ -20,6 +20,7 @@
 #include "apps_local/ClockFloor.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/NetMeter.h"
 #include "util/PluginEvents.h"
 
 namespace fui = freeink::ui;
@@ -553,6 +554,13 @@ void WifiSelectionActivity::checkConnectionStatus() {
     snprintf(ipStr, sizeof(ipStr), "%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
     connectedIP = ipStr;
     autoConnecting = false;
+    // FORK: the link every request after this rides on, in the device log:
+    // a download at 0.2 KB/s on -82 dBm and one on -50 dBm are not the same bug.
+    {
+      char link[64];
+      netmeter::describeLink(link, sizeof(link));
+      LOG_INF("WIFI", "joined %s: %s", selectedSSID.c_str(), link);
+    }
 
 #if defined(ENABLE_SERIAL_LOG) && LOG_LEVEL >= 2
     uint8_t connectedBssid[6] = {};

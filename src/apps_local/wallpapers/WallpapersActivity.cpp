@@ -16,6 +16,7 @@
 #include "../../DevMode.h"
 #include "../../activities/network/WifiSelectionActivity.h"
 #include "../../network/HttpDownloader.h"
+#include "../../network/NetMeter.h"
 #include "../../util/DeviceHostname.h"
 #include "../../util/QrUtils.h"
 #include "../ClockFloor.h"
@@ -3144,6 +3145,8 @@ void WallpapersActivity::render(RenderLock&&) {
     model.total = fetchTotal_;
     model.cancelling = fetchCancel_;
     model.phase = fetchPhase_;
+    const netmeter::View meter = netmeter::snapshot();
+    model.meter = &meter;
     wallpapersui::buildFetching(surface, model);
   } else if (view_ == View::Notice) {
     wallpapersui::NoticeModel model;

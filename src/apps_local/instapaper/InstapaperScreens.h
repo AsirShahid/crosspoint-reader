@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <string>
 
+#include "../../network/NetMeterCore.h"
 #include "../ui/ToyboxScreen.h"
 #include "../ui/ToyboxWrappedText.h"
 
@@ -147,6 +148,8 @@ struct NoticeModel {
   // nullptr draws no button, which is what a loading notice wants: there is
   // nothing to decide yet and Back already works.
   const char* actionLabel = nullptr;
+  // FORK: the download meter (ui/ToyboxMeter.h) at the foot. Null draws none.
+  const netmeter::View* meter = nullptr;
 };
 
 void buildNotice(toybox::Screen& screen, const NoticeModel& model);

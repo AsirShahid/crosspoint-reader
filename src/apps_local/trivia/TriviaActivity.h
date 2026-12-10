@@ -30,6 +30,9 @@ class TriviaActivity final : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
+  // FORK: the pack download waits on a notice, which draws the download meter
+  // while a transfer runs (network/NetMeter.h).
+  bool drawsNetMeter() const override { return view_ == View::Notice; }
 
  private:
   // Defined in TriviaCore.h, where backFrom() can be tested on the host; the

@@ -11,6 +11,15 @@
 //    last time is on the card, so the list opens with no radio at all and the
 //    refresh only replaces it.
 //
+//    FORK, 2026-12-10: opening reads only the feeds not read in the last half
+//    hour (rss::kFreshOnOpenSeconds), longest-unread first, so a refresh that
+//    was stopped carries on where it stopped instead of starting over at the
+//    top. The REFRESH chip on the band reads every feed (or the one feed the
+//    list is narrowed to) on demand. Each feed gets rss::kFeedBudgetMs; one
+//    still trickling in after that is cut, its posts so far kept, and SKIP on
+//    the waiting screen does the same by hand. The waiting screen draws the
+//    download meter (network/NetMeter.h).
+//
 // 2. A post the feed carried whole is read off the card. A post the feed only
 //    linked to goes through the same text extractor Hacker News uses, and the
 //    same readability gate decides whether what came back is an article. When
@@ -91,6 +100,8 @@ class RssActivity final : public Activity {
   // talking to the page: a reader that sleeps mid-sentence looks broken.
   bool preventAutoSleep() override { return phase_ == Phase::Busy || phase_ == Phase::Phone; }
   bool skipLoopDelay() override { return phase_ == Phase::Phone; }
+  // Every wait here is a download or the join before one.
+  bool drawsNetMeter() const override { return phase_ == Phase::Busy; }
 
  private:
   enum class Phase : uint8_t {
@@ -103,12 +114,18 @@ class RssActivity final : public Activity {
   // What the next loop pass does. Set alongside a repaint so the work starts
   // after the screen announcing it is on the panel.
   enum class Pending : uint8_t { None, Refresh, Article, Phone, AddFeed };
+  // FORK: which feeds the next refresh reads. Due: those not read in the last
+  // half hour (opening the app). All: every feed (the REFRESH chip, and the
+  // sleep refresh). One: refreshFeed_ only (the chip over a narrowed list).
+  enum class RefreshScope : uint8_t { Due, All, One };
 
   // --- The radio -------------------------------------------------------
   // Runs `what` once the radio is up, raising the picker first when it is not.
   // Declining the picker leaves things as they were: the list still reads.
   void ensureConnected(Pending what);
   void request(Pending what);
+  // FORK: a refresh of `scope`, joining Wi-Fi first when it is down.
+  void startRefresh(RefreshScope scope, int feed);
 
   // --- Feeds -----------------------------------------------------------
   void loadAll();
@@ -250,6 +267,18 @@ class RssActivity final : public Activity {
   std::string busyMessage_;
   bool busyStoppable_ = false;
   bool stopRefresh_ = false;
+  // FORK: the refresh's scope, and the feed in hand's share of it. A cut is a
+  // fetch ended by SKIP (by hand) or by the budget; either way the posts read
+  // so far are kept and the refresh goes on to the next feed, which a STOP
+  // does not.
+  RefreshScope refreshScope_ = RefreshScope::Due;
+  int refreshFeed_ = -1;
+  bool busyCanSkip_ = false;
+  bool skipFeed_ = false;
+  bool feedCut_ = false;
+  bool feedCutByHand_ = false;
+  uint32_t feedStartedMs_ = 0;
+  uint32_t feedBudgetMs_ = 0;  // 0: none (adding a feed is not a refresh)
 
   Phase phase_ = Phase::List;
   Pending pending_ = Pending::None;

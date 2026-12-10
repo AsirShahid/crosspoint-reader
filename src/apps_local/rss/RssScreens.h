@@ -43,6 +43,11 @@ enum : fui::ActionId {
   ActionAddFeeds = 345,  // the phone screen
   ActionPhoneDone = 346,
   ActionStopRefresh = 347,
+  // FORK: read again what the list shows: one feed when narrowed to it, every
+  // feed otherwise. The chip on the band, and the button on an empty list.
+  ActionRefresh = 348,
+  // FORK: during a refresh, give up on the feed in hand and go to the next.
+  ActionSkipFeed = 349,
 };
 
 enum class Tab : uint8_t { All, Feeds, Saved };
@@ -72,6 +77,10 @@ struct ListModel {
   const char* emptyMessage = nullptr;
   const char* emptyActionLabel = nullptr;
   fui::ActionId emptyAction = fui::NO_ACTION;
+  // FORK: the chip at the right of the band. Drawn only when both are set; the
+  // activity sets REFRESH on every list but SAVED, which needs no network.
+  const char* bandActionLabel = nullptr;
+  fui::ActionId bandAction = fui::NO_ACTION;
 };
 
 // The rows a page draws, which are the rows the activity has to build: row

@@ -11,6 +11,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/DeviceReport.h"
+#include "network/NetMeter.h"
 #include "network/OtaUpdater.h"
 
 void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
@@ -138,15 +139,25 @@ void OtaUpdateActivity::render(RenderLock&&) {
   if (state == UPDATE_IN_PROGRESS) {
     LOG_DBG("OTA", "Update progress: %d / %d", updater.getProcessedSize(), updater.getTotalSize());
     updaterProgress = static_cast<float>(updater.getProcessedSize()) / static_cast<float>(updater.getTotalSize());
-    // Only update every 2% at the most
-    if (static_cast<int>(updaterProgress * 50) == lastUpdaterPercentage / 2) {
+    // Only update every 2% at the most -- FORK: or when the meter's line is
+    // due, which is at most every 2.5 s, so a stalled download says so.
+    const bool meterDue = millis() - lastMeterPaintMs >= 2500;
+    if (static_cast<int>(updaterProgress * 50) == lastUpdaterPercentage / 2 && !meterDue) {
       return;
     }
     lastUpdaterPercentage = static_cast<int>(updaterProgress * 100);
+    lastMeterPaintMs = millis();
   }
+
+  // FORK: the download meter's line (NetMeter.h), empty when nothing runs.
+  char meterLine[72];
+  netmeter::describe(netmeter::snapshot(), meterLine, sizeof(meterLine));
 
   if (state == CHECKING_FOR_UPDATE) {
     renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_CHECKING_UPDATE));
+    if (meterLine[0] != '\0') {
+      renderer.drawCenteredText(SMALL_FONT_ID, top + height + metrics.verticalSpacing * 2, meterLine);
+    }
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   } else if (state == WAITING_CONFIRMATION) {
@@ -175,6 +186,9 @@ void OtaUpdateActivity::render(RenderLock&&) {
     renderer.drawCenteredText(
         UI_10_FONT_ID, y,
         (std::to_string(updater.getProcessedSize()) + " / " + std::to_string(updater.getTotalSize())).c_str());
+    if (meterLine[0] != '\0') {
+      renderer.drawCenteredText(SMALL_FONT_ID, y + height + metrics.verticalSpacing, meterLine);
+    }
   } else if (state == NO_UPDATE) {
     renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_NO_UPDATE), true, EpdFontFamily::BOLD);
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");

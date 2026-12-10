@@ -106,6 +106,7 @@ static constexpr uint64_t kTimerWakeMicros = static_cast<uint64_t>(CROSSPLAY_TIM
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/DeviceReport.h"
+#include "network/NetMeter.h"
 #if !defined(SIMULATOR)
 #include "network/OtaBootSwitch.h"
 #endif
@@ -611,6 +612,12 @@ static bool joinWifiForSleep(const bool showPopup) {
     LOG_INF("SLP", "Join of %s timed out (status %d)", network.ssid.c_str(), static_cast<int>(WiFi.status()));
   }
   if (WiFi.status() != WL_CONNECTED) return false;
+  {
+    // FORK: the link the sleep's requests ride on (NetMeter.h).
+    char link[64];
+    netmeter::describeLink(link, sizeof(link));
+    LOG_INF("SLP", "Joined: %s", link);
+  }
   // Modem sleep can stall requests for seconds; the radio is torn down right after this work.
   WiFi.setSleep(false);
   trustedtime::startSync();  // snap the clock floor while the network is up
@@ -1144,6 +1151,8 @@ void setup() {
   Storage.mkdir("/.crosspoint");
   // FORK: the device log (util/DeviceLog.h). Early, so the BOOT line and the lines after it are kept.
   devicelog::begin();
+  // TLS failures and handshake terms into the device log, and into the meter.
+  netmeter::installHooks();
 
   // Prices the sleep we just came out of, if there was one. Reads the gauge,
   // appends a line, clears the mark; silent when there is nothing to price.
@@ -1974,7 +1983,11 @@ void loop() {
   // FORK: a loop pass this long is a pause the user feels in every button and touch, because input
   // is only read at the top of the pass. Named so the device log says which screen did it.
   if (activityDuration >= 250) {
-    LOG_INF("LAG", "%s blocked the loop for %lu ms", activityManager.currentActivityName(), activityDuration);
+    // A download in that pass is named: a four-minute refresh that kept
+    // reading Back and STOP is not a screen that froze, and the bare line
+    // could not tell the two apart (device log, 2026-12-09).
+    LOG_INF("LAG", "%s blocked the loop for %lu ms%s", activityManager.currentActivityName(), activityDuration,
+            netmeter::ranSince(activityStartTime) ? " (downloading)" : "");
   }
   // Time blocked in the activity (e.g. a synchronous download) is not idle
   // time, so it is not counted toward auto-sleep.

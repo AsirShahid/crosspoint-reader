@@ -5,6 +5,7 @@
 #include <ResumableFetch.h>
 #include <WiFi.h>
 
+#include "../../network/NetMeter.h"
 #include "../../network/RadioRecovery.h"
 #include "../../network/WifiPowerSaveGuard.h"
 
@@ -32,14 +33,22 @@ FetchOutcome fetchStreaming(const std::string& url, const std::function<bool(con
     return outcome;
   }
   WifiPowerSaveGuard psGuard;
+  // FORK: the download meter and its two log lines (network/NetMeter.h).
+  netmeter::Transfer meter(url.c_str(), "RSS");
   freeink::FetchSink sink;
-  sink.write = onData;
+  sink.write = [&onData](const uint8_t* data, const size_t len) {
+    if (!onData(data, len)) return false;
+    netmeter::bytes(len);
+    return true;
+  };
+  sink.progress = [](size_t, const size_t total) { netmeter::total(total); };
   unsigned long lastPoll = 0;
   bool aborted = false;
   const auto shouldAbort = [&poll, &lastPoll, &aborted] {
     const unsigned long now = millis();
     if (!aborted && poll && now - lastPoll >= kPollMs) {
       lastPoll = now;
+      netmeter::tick();
       aborted = poll();
     }
     return aborted;
@@ -48,6 +57,9 @@ FetchOutcome fetchStreaming(const std::string& url, const std::function<bool(con
   return freeink::fetchResumable(
       url, freeink::FetchOptions{},
       [](freeink::SecureHttpClient& http, bool) {
+        // Runs once per connection: the first, each resume after a drop, and
+        // each redirect hop.
+        netmeter::attempt();
         http.setTimeout(kTimeoutMs);
         // As HttpDownloader does, for every fetch in this firmware.
         http.setInsecure();
@@ -67,6 +79,11 @@ FetchOutcome fetchStreaming(const std::string& url, const std::function<bool(con
   outcome.complete = result.complete && result.status >= 200 && result.status < 300;
   outcome.stopped = result.stopped;
   outcome.aborted = result.aborted || aborted;
+  meter.finish(result.status, outcome.complete  ? "complete"
+                              : outcome.aborted ? "stopped"
+                              : outcome.stopped ? "ended by the reader"
+                              : result.status < 0 ? "no answer"
+                                                  : "cut short");
   return outcome;
 }
 

@@ -12,6 +12,7 @@
 
 #include "../../SilentRestart.h"
 #include "../../activities/network/WifiSelectionActivity.h"
+#include "../../network/NetMeter.h"
 #include "../../components/UITheme.h"
 #include "../../util/QrUtils.h"
 #include "../ClockFloor.h"
@@ -791,6 +792,8 @@ void InstapaperActivity::render(RenderLock&&) {
       instapaperui::NoticeModel model;
       model.headline = busyMessage_;
       model.message = busyDetail_;
+      const netmeter::View meter = netmeter::snapshot();
+      model.meter = &meter;
       instapaperui::buildNotice(screen, model);
       what = "Instapaper busy";
       break;

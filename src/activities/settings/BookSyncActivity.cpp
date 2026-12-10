@@ -22,6 +22,7 @@
 #include "CrossPointSettings.h"
 #include "fontIds.h"
 #include "network/HttpDownloader.h"
+#include "network/NetMeter.h"
 #include "sync/BleSyncLink.h"
 #include "util/DeviceLog.h"
 #include "util/UrlUtils.h"
@@ -527,9 +528,16 @@ void BookSyncActivity::render(RenderLock&&) {
     case State::CHECK_WIFI:
     case State::WIFI_SELECTION:
     case State::WAITING_PHONE:
-    case State::FETCHING_MANIFEST:
+    case State::FETCHING_MANIFEST: {
       renderer.drawCenteredText(UI_10_FONT_ID, mid, statusMessage.c_str());
+      // FORK: while the manifest comes, how much and how fast (NetMeter.h).
+      char meter[72];
+      netmeter::describe(netmeter::snapshot(), meter, sizeof(meter));
+      if (meter[0] != '\0' && state == State::FETCHING_MANIFEST) {
+        renderer.drawCenteredText(SMALL_FONT_ID, mid + renderer.getLineHeight(UI_10_FONT_ID) * 2, meter);
+      }
       break;
+    }
 
     case State::DOWNLOADING: {
       const int side = metrics.contentSidePadding;
@@ -540,8 +548,10 @@ void BookSyncActivity::render(RenderLock&&) {
       // Long titles wrap to three lines inside the margins instead of running off both edges.
       const auto titleLines =
           renderer.wrappedText(UI_10_FONT_ID, statusMessage.c_str(), textWidth, 3, EpdFontFamily::BOLD);
+      const int smallH = renderer.getLineHeight(SMALL_FONT_ID);
       const int blockHeight = lineH + metrics.verticalSpacing * 2 + static_cast<int>(titleLines.size()) * lineH +
-                              metrics.verticalSpacing * 2 + metrics.progressBarHeight + 15 + lineH;
+                              metrics.verticalSpacing * 2 + metrics.progressBarHeight + 15 + lineH +
+                              metrics.verticalSpacing + smallH;
       int y = mid - blockHeight / 2;
       renderer.drawCenteredText(UI_10_FONT_ID, y, counter.c_str());
       y += lineH + metrics.verticalSpacing * 2;
@@ -553,6 +563,16 @@ void BookSyncActivity::render(RenderLock&&) {
       // total = 1 keeps an empty bar and "0%" up before the first byte arrives, so nothing jumps in.
       GUI.drawProgressBar(renderer, Rect{side, y, textWidth, metrics.progressBarHeight},
                           bytesTotal > 0 ? bytesDone : 0, bytesTotal > 0 ? bytesTotal : 1);
+      // FORK: the speed under the bar's percentage, or that nothing is
+      // arriving (NetMeter.h). The bar alone sat still through a stall.
+      {
+        char meter[72];
+        netmeter::describe(netmeter::snapshot(), meter, sizeof(meter));
+        if (meter[0] != '\0') {
+          renderer.drawCenteredText(SMALL_FONT_ID, y + metrics.progressBarHeight + 15 + lineH + metrics.verticalSpacing,
+                                    meter);
+        }
+      }
       break;
     }
 

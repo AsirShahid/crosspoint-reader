@@ -891,6 +891,77 @@ void testFeedsRoundTrip() {
   CHECK_NUM(back.size(), 1);  // the empty row and the duplicate are skipped
 }
 
+// FORK: when each feed was last finished with rides in a fourth field, and the
+// header stays at 1 so the build before this one still reads the list.
+void testFeedsCheckedField() {
+  std::vector<rss::Feed> feeds(2);
+  feeds[0].url = "https://a.example/feed";
+  feeds[0].title = "A";
+  feeds[0].checked = 1765330000u;
+  feeds[1].url = "https://b.example/feed";
+  feeds[1].title = "B";
+  const std::string text = rss::serializeFeeds(feeds);
+  CHECK(text.rfind("rssfeeds 1\n", 0) == 0);
+  std::vector<rss::Feed> back;
+  CHECK(rss::parseFeeds(text, back));
+  CHECK_NUM(back.size(), 2);
+  if (back.size() == 2) {
+    CHECK_NUM(back[0].checked, 1765330000u);
+    CHECK_NUM(back[1].checked, 0u);
+  }
+  // A list written by the build before this one has three fields: never checked.
+  CHECK(rss::parseFeeds("rssfeeds 1\nhttps://x.example\tX\t1\n", back));
+  CHECK_NUM(back.size(), 1);
+  if (!back.empty()) {
+    CHECK_NUM(back[0].checked, 0u);
+    CHECK(back[0].failed);
+  }
+  // And a reader of three fields stops at the third: the URL, title and mark
+  // come out the same whatever follows them.
+  const std::string row = text.substr(text.find('\n') + 1, text.find('\n', text.find('\n') + 1) - text.find('\n') - 1);
+  CHECK(row.rfind("https://a.example/feed\tA\t0\t", 0) == 0);
+}
+
+std::vector<rss::Feed> feedsChecked(std::initializer_list<uint32_t> stamps) {
+  std::vector<rss::Feed> feeds;
+  int n = 0;
+  for (const uint32_t stamp : stamps) {
+    rss::Feed feed;
+    feed.url = "https://f" + std::to_string(n++) + ".example/";
+    feed.title = feed.url;
+    feed.checked = stamp;
+    feeds.push_back(feed);
+  }
+  return feeds;
+}
+
+void testRefreshOrder() {
+  const uint32_t now = 1765330000u;
+  const uint32_t half = rss::kFreshOnOpenSeconds;
+  // Asir's evening: the Ringer read a minute ago, Ziller stopped mid-read (its
+  // stamp from yesterday stands), seven never read.
+  const auto feeds = feedsChecked({now - 60, now - 86400, 0, 0, 0, 0, 0, 0, 0});
+  std::vector<int> due = rss::refreshOrder(feeds, now, half);
+  // Opening again: the seven never read first, in list order, then Ziller; not
+  // the Ringer, which is fresh.
+  const std::vector<int> wantDue = {2, 3, 4, 5, 6, 7, 8, 1};
+  CHECK(due == wantDue);
+  // REFRESH: every feed, the Ringer last.
+  std::vector<int> all = rss::refreshOrder(feeds, now, 0);
+  const std::vector<int> wantAll = {2, 3, 4, 5, 6, 7, 8, 1, 0};
+  CHECK(all == wantAll);
+  // Half an hour exactly is due again.
+  CHECK_NUM(rss::refreshOrder(feedsChecked({now - half}), now, half).size(), 1u);
+  CHECK_NUM(rss::refreshOrder(feedsChecked({now - half + 1}), now, half).size(), 0u);
+  // No clock: no age can be trusted, so every feed in list order.
+  const std::vector<int> wantNoClock = {0, 1, 2};
+  CHECK(rss::refreshOrder(feedsChecked({5, 0, 3}), 0, half) == wantNoClock);
+  // A stamp from the future (the clock was wrong, then fixed) is not fresh.
+  CHECK_NUM(rss::refreshOrder(feedsChecked({now + 3600}), now, half).size(), 1u);
+  // Nothing due: nothing read, and the radio stays down.
+  CHECK(rss::refreshOrder(feedsChecked({now - 10, now - 20}), now, half).empty());
+}
+
 void testPostsRoundTrip() {
   std::vector<rss::Post> posts = {post("a1", "f1", 123, "One\ttab"), post("b2", "f2", 0, "Two")};
   posts[0].link = "https://x.example/1";
@@ -1049,6 +1120,8 @@ int main() {
   testSettleDates();
   testCombine();
   testFeedsRoundTrip();
+  testFeedsCheckedField();
+  testRefreshOrder();
   testPostsRoundTrip();
   testReadState();
   testDeskQueuesAndAnswers();

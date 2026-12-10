@@ -26,6 +26,7 @@
 // any other.
 // ---------------------------------------------------------------------------
 
+#include "../../network/NetMeterCore.h"
 #include "../ui/ToyboxScreen.h"
 
 namespace xkcdui {
@@ -195,6 +196,9 @@ struct NoticeModel {
   // Left null when there is nothing to do but leave.
   const char* actionLabel = nullptr;
   fui::ActionId action = fui::NO_ACTION;
+  // FORK: the download meter (ui/ToyboxMeter.h), above the button. Null draws
+  // none.
+  const netmeter::View* meter = nullptr;
 };
 
 void buildNotice(toybox::Screen& screen, const NoticeModel& model);
