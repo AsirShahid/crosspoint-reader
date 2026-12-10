@@ -230,6 +230,29 @@ hung host can be left"), so STOP ends the feed in hand at once there too. The
 screen is covered by `host-tests/ui` instead, and needs eyes and a finger on
 hardware.
 
+## HOOPS reads through crossplay.asir.dev
+
+FORK, 2.1.0-ble.32, from the ble.31 device log (2026-12-10). The reader asks every
+server for 2 KB TLS records (`max_fragment_length`, `SecureClient.cpp`). None of
+the nine HOOPS origins agree, so each sends 16 KB records, and decrypting one
+needs a ~17 KB contiguous buffer. Inside HOOPS the largest free block was 2 to
+6 KB (`block 6/3/2 KB, free 9 KB`), so every feed stopped after its first 4 to
+5 KB and later connections timed out with the radio still associated. In the
+same wake Check for Updates finished in 0.6 s: GitHub and crosspoint.asir.dev
+agree to 2 KB records. The reader itself was not the wait: `reader busy` was
+about 1 s of each 45 s feed.
+
+So HOOPS fetches mirrors. `hoops-feed-enrichment/mirror_feeds.py` on the server
+(cron, every 20 minutes) fetches each origin, keeps its newest 20 items byte for
+byte and writes `https://crossplay.asir.dev/feeds/hoops/<slug>.xml`; Josh
+Lloyd's Bluesky is `/feeds/lloyd.xml`, which already carried the text of its
+images. Guids, links and `content:encoded` are the origin's, so post ids and
+read marks carry over. `RssMirror.h` holds the origin-to-mirror table; on load,
+`rss::moveFeeds` points a list seeded before ble.32 at the mirrors, takes each
+feed's posts along (`Post::feed` is `keyFor(url)`) and clears `checked` so the
+next refresh reads them. A feed you add yourself is fetched from its own
+address and still needs a host that agrees to 2 KB records, or a small feed.
+
 ## Known limits
 
 - **Relative links resolve against the address asked for, not the one a

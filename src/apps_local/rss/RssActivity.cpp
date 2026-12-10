@@ -35,6 +35,7 @@
 #include "../ui/ToyboxTheme.h"
 #include "RssFeed.h"
 #include "RssFetch.h"
+#include "RssMirror.h"
 #include "RssServer.h"
 
 namespace fui = freeink::ui;
@@ -138,18 +139,24 @@ const RssActivity::Profile RssActivity::kRssProfile = {"/.crosspoint/rss", "RSS"
 // ingest, Keeper over the first megabyte, in 4 KB chunks): all nine parse and
 // keep posts with their words, so the first open is a full list, not a fetch
 // that comes back empty.
+//
+// FORK (ble.32): fetched through their crossplay.asir.dev mirrors, in the same
+// order (RssMirror.h says why: the origins send 16 KB TLS records, which HOOPS
+// has no memory to decrypt). The origins above are each mirror's `from`.
 namespace {
 constexpr RssActivity::DefaultFeed kHoopsFeeds[] = {
-    {"https://wp.theringer.com/topic/nba/feed/", "The Ringer"},
-    {"https://www.teamziller.com/rss/", "Tom Ziller"},
-    {"https://www.basketballpoetry.com/feed", "Basketball Poetry"},
-    {"https://abovetherim1.substack.com/feed", "Above The Rim"},
-    {"https://hardwoodparoxysm.substack.com/feed", "Hardwood Paroxysm"},
-    {"https://feeds.simplecast.com/vaGXFJKO", "Josh Lloyd: Locked On"},
-    {"https://bsky.app/profile/did:plc:v6dbf7zrv2iauhimhtyzkbtc/rss", "Josh Lloyd: Bluesky"},
-    {"https://www.postingandtoasting.com/rss/index.xml", "Posting and Toasting"},
-    {"https://knicksfilmschool.substack.com/feed", "Knicks Film School"},
+    {rss::kHoopsMoves[0].to, "The Ringer"},
+    {rss::kHoopsMoves[1].to, "Tom Ziller"},
+    {rss::kHoopsMoves[2].to, "Basketball Poetry"},
+    {rss::kHoopsMoves[3].to, "Above The Rim"},
+    {rss::kHoopsMoves[4].to, "Hardwood Paroxysm"},
+    {rss::kHoopsMoves[5].to, "Josh Lloyd: Locked On"},
+    {rss::kHoopsMoves[6].to, "Josh Lloyd: Bluesky"},
+    {rss::kHoopsMoves[7].to, "Posting and Toasting"},
+    {rss::kHoopsMoves[8].to, "Knicks Film School"},
 };
+static_assert(sizeof(kHoopsFeeds) / sizeof(kHoopsFeeds[0]) == static_cast<size_t>(rss::kHoopsMoveCount),
+              "every seeded HOOPS feed has its mirror move, and no move is left without a seed");
 static_assert(sizeof(kHoopsFeeds) / sizeof(kHoopsFeeds[0]) <= static_cast<size_t>(rss::kMaxFeeds),
               "the seeded list must fit under the feed limit, or the last ones are dropped silently");
 }  // namespace
@@ -237,6 +244,17 @@ void RssActivity::loadAll() {
     cardRefused_ = true;
   }
   if (readText(readPath_.c_str(), kMaxIndexBytes, text)) rss::parseRead(text, read_);
+  // FORK: a list seeded before ble.32 names the HOOPS origins; point them at
+  // their crossplay.asir.dev mirrors, posts and all (RssMirror.h). Once: the
+  // saved list then names the mirrors.
+  if (!cardRefused_) {
+    const int moved = rss::moveFeeds(feeds_, posts_, rss::kHoopsMoves, rss::kHoopsMoveCount);
+    if (moved > 0) {
+      LOG_INF("RSS", "%s: %d feeds now read through crossplay.asir.dev", profile_.title, moved);
+      saveFeeds();
+      savePosts();
+    }
+  }
   // Posts of a feed that is no longer here are not shown, whatever the file
   // says: a feed removed while the card was elsewhere must not linger.
   posts_ = rss::combine(feeds_, posts_, {});

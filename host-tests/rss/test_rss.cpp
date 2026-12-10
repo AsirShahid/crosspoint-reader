@@ -13,6 +13,7 @@
 #include "../../src/apps_local/rss/RssCore.h"
 #include "../../src/apps_local/rss/RssDesk.h"
 #include "../../src/apps_local/rss/RssFeed.h"
+#include "../../src/apps_local/rss/RssMirror.h"
 
 namespace {
 
@@ -1084,6 +1085,76 @@ void testRefreshFailureWords() {
   CHECK(rss::refreshFailureMessage(9, reasons, 9).find("And 7 more.") != std::string::npos);
 }
 
+// FORK (ble.32): a list seeded with the HOOPS origins moves to the mirrors once, posts and all.
+static void testMoveToMirrors() {
+  const std::string ringer = rss::kHoopsMoves[0].from;
+  const std::string ringerMirror = rss::kHoopsMoves[0].to;
+  const std::string ziller = rss::kHoopsMoves[1].from;
+  const std::string zillerMirror = rss::kHoopsMoves[1].to;
+  const std::string mine = "https://example.org/my.xml";
+  auto feed = [](const std::string& url, const char* title, uint32_t checked, bool failed) {
+    rss::Feed f;
+    f.url = url;
+    f.title = title;
+    f.checked = checked;
+    f.failed = failed;
+    return f;
+  };
+  auto post = [](const std::string& id, const std::string& feedUrl) {
+    rss::Post p;
+    p.id = id;
+    p.feed = rss::keyFor(feedUrl);
+    return p;
+  };
+  {
+    std::vector<rss::Feed> feeds = {feed(ringer, "The Ringer", 1796900000, true),
+                                    feed(mine, "Mine", 1796900001, false)};
+    std::vector<rss::Post> posts = {post("a", ringer), post("b", mine), post("c", ringer)};
+    CHECK_NUM(rss::moveFeeds(feeds, posts, rss::kHoopsMoves, rss::kHoopsMoveCount), 1);
+    CHECK_NUM(feeds.size(), 2u);
+    CHECK_EQ(feeds[0].url, ringerMirror);
+    CHECK_EQ(feeds[0].title, std::string("The Ringer"));
+    CHECK(feeds[0].failed);
+    CHECK_NUM(feeds[0].checked, 0u);
+    CHECK_EQ(feeds[1].url, mine);
+    CHECK_NUM(feeds[1].checked, 1796900001u);
+    CHECK_EQ(posts[0].feed, rss::keyFor(ringerMirror));
+    CHECK_EQ(posts[2].feed, rss::keyFor(ringerMirror));
+    CHECK_EQ(posts[1].feed, rss::keyFor(mine));
+    // combine keeps the moved posts: they belong to a listed feed.
+    CHECK_NUM(rss::combine(feeds, posts, {}).size(), 3u);
+    // A second load finds nothing left to move.
+    CHECK_NUM(rss::moveFeeds(feeds, posts, rss::kHoopsMoves, rss::kHoopsMoveCount), 0);
+  }
+  {
+    // Origin and mirror both listed: the origin row goes, its posts join the mirror.
+    std::vector<rss::Feed> feeds = {feed(ziller, "Tom Ziller", 5, false), feed(zillerMirror, "Ziller", 7, false)};
+    std::vector<rss::Post> posts = {post("z1", ziller), post("z2", zillerMirror)};
+    CHECK_NUM(rss::moveFeeds(feeds, posts, rss::kHoopsMoves, rss::kHoopsMoveCount), 1);
+    CHECK_NUM(feeds.size(), 1u);
+    CHECK_EQ(feeds[0].url, zillerMirror);
+    CHECK_NUM(feeds[0].checked, 7u);
+    CHECK_EQ(posts[0].feed, rss::keyFor(zillerMirror));
+  }
+  {
+    // A list that never had them is left alone.
+    std::vector<rss::Feed> feeds = {feed(mine, "Mine", 3, false)};
+    std::vector<rss::Post> posts = {post("m", mine)};
+    CHECK_NUM(rss::moveFeeds(feeds, posts, rss::kHoopsMoves, rss::kHoopsMoveCount), 0);
+    CHECK_EQ(feeds[0].url, mine);
+    CHECK_NUM(feeds[0].checked, 3u);
+  }
+  // The table: nine moves, every mirror on crossplay.asir.dev, no origin or mirror twice.
+  CHECK_NUM(rss::kHoopsMoveCount, 9);
+  for (int i = 0; i < rss::kHoopsMoveCount; ++i) {
+    CHECK(std::string(rss::kHoopsMoves[i].to).rfind("https://crossplay.asir.dev/feeds/", 0) == 0);
+    for (int j = i + 1; j < rss::kHoopsMoveCount; ++j) {
+      CHECK(std::string(rss::kHoopsMoves[i].from) != rss::kHoopsMoves[j].from);
+      CHECK(std::string(rss::kHoopsMoves[i].to) != rss::kHoopsMoves[j].to);
+    }
+  }
+}
+
 int main() {
   testRss2();
   testAtom();
@@ -1127,6 +1198,7 @@ int main() {
   testDeskQueuesAndAnswers();
   testJsonString();
   testRefreshFailureWords();
+  testMoveToMirrors();
   std::printf("%d checks, %d failed\n", checksRun, checksFailed);
   return checksFailed == 0 ? 0 : 1;
 }
