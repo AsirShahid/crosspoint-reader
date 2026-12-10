@@ -22,6 +22,7 @@
 // the difference between a usable app and a spinner.
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -192,6 +193,76 @@ bool keptFileStale(std::string_view name, const std::vector<Story>& stories);
 // are its thread, and threads are not read ahead.
 std::vector<size_t> readAheadPlan(const std::vector<Story>& stories, const std::vector<uint32_t>& kept,
                                   int cap = kMaxReadAhead);
+
+// --- The mirror on crossplay.asir.dev ------------------------------------
+//
+// Everything this app reads is published on the project's own host as well
+// (hn-mirror/mirror_hn.py on the server, every 20 minutes), for two reasons.
+//
+// 1. The reader asks every server for 2 KB TLS records. hn.algolia.com and
+//    r.jina.ai send 16 KB ones, which need a ~17 KB contiguous buffer the
+//    device often does not have, so the front page failed with "Could not reach
+//    Hacker News" while the same address answered a laptop in 0.3 s. This host
+//    agrees to 2 KB records. See rss/RssMirror.h for the measurements.
+// 2. The extractor was asked for one article at a time: a TLS handshake and an
+//    eight second wait each. The mirror holds the extractor's answers already,
+//    and holds all of them in one file.
+//
+// Every mirror file is the origin's own answer byte for byte, so the parsers
+// above and in the activity do not know which they were handed. A mirror that
+// cannot answer is never the end of the road: callers fall back to the origin.
+inline constexpr const char* kMirrorFrontUrl = "https://crossplay.asir.dev/hn/front.json";
+inline constexpr const char* kMirrorBundleUrl = "https://crossplay.asir.dev/hn/articles.bundle";
+std::string mirrorArticleUrl(uint32_t id);
+std::string mirrorThreadUrl(uint32_t id);
+
+// A bundle is "HNB1\n" then, for each article in front-page order,
+// "<id> <length>\n", <length> bytes of the extractor's raw Markdown answer and
+// a newline. The mirror leaves out any story whose extraction failed, so an id
+// that is absent means "unknown", never "not readable".
+//
+// Read as it arrives off the socket. An entry nobody wants is counted past and
+// never buffered, and the one being kept is reserved at its exact length once,
+// so a 480 KB bundle costs one article's worth of RAM at a time.
+class BundleReader {
+ public:
+  // Whether to keep this entry, asked once per entry with its id and length.
+  using Want = std::function<bool(uint32_t id, size_t length)>;
+  // A kept entry, whole. Return false to stop reading (a deadline, a full card).
+  using Entry = std::function<bool(uint32_t id, std::string& body)>;
+
+  BundleReader(Want want, Entry entry, size_t maxBody) : want_(std::move(want)), entry_(std::move(entry)), maxBody_(maxBody) {}
+
+  // Feed the response in whatever chunks arrive. False means stop the transfer:
+  // the document is malformed, or the entry callback asked to stop (see failed()).
+  bool feed(const char* data, size_t length);
+
+  // The bundle ended on an entry boundary after a good header: nothing was cut
+  // off mid-article. A transfer that dropped partway is not complete().
+  bool complete() const { return !failed_ && !stopped_ && state_ == State::Header && line_.empty() && sawMagic_; }
+  bool failed() const { return failed_; }
+  int entries() const { return entries_; }   // entries handed to the callback
+  int skipped() const { return skipped_; }   // entries present but not wanted
+
+ private:
+  enum class State : uint8_t { Magic, Header, Body, Trailer };
+  bool endHeader();
+
+  Want want_;
+  Entry entry_;
+  size_t maxBody_;
+  State state_ = State::Magic;
+  bool sawMagic_ = false;
+  bool failed_ = false;
+  bool stopped_ = false;
+  std::string line_;
+  uint32_t id_ = 0;
+  size_t remaining_ = 0;
+  bool wanted_ = false;
+  std::string body_;
+  int entries_ = 0;
+  int skipped_ = 0;
+};
 
 struct Comment {
   std::string author;

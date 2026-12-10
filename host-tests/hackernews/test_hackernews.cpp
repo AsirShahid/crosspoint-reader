@@ -13,8 +13,11 @@
 // cannot be read here, and both of its interesting inputs arrive as HTTP 200
 // with a body that looks fine until you count what is in it.
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../../src/apps_local/hackernews/HackerNewsCore.h"
@@ -609,6 +612,165 @@ void testKeptFrontPage() {
   CHECK(!hn::keptFileStale("notes.md", page));
 }
 
+// --- The mirror's bundle -----------------------------------------------------
+
+std::string bundleOf(const std::vector<std::pair<uint32_t, std::string>>& entries) {
+  std::string out = "HNB1\n";
+  for (const auto& e : entries) out += std::to_string(e.first) + " " + std::to_string(e.second.size()) + "\n" + e.second + "\n";
+  return out;
+}
+
+// Feeds `bundle` in `chunk` byte pieces; returns false as soon as feed() does.
+bool feedAll(hn::BundleReader& reader, const std::string& bundle, const size_t chunk) {
+  for (size_t at = 0; at < bundle.size(); at += chunk) {
+    if (!reader.feed(bundle.data() + at, std::min(chunk, bundle.size() - at))) return false;
+  }
+  return true;
+}
+
+void testBundle() {
+  // Bodies that would trip a naive reader: a newline inside, something that
+  // looks like a header, an empty body, and non-ASCII bytes.
+  const std::vector<std::pair<uint32_t, std::string>> entries = {
+      {101, "Title: One\n\nMarkdown Content:\nfirst\nsecond\n"},
+      {102, "102 5\nHNB1\n"},
+      {103, ""},
+      {104, "caf\xC3\xA9 \xE2\x80\x94 done"},
+  };
+  const std::string bundle = bundleOf(entries);
+
+  // Whatever the chunking, the same entries come out in the same order.
+  for (const size_t chunk : {size_t{1}, size_t{2}, size_t{3}, size_t{7}, size_t{4096}}) {
+    std::vector<std::pair<uint32_t, std::string>> got;
+    hn::BundleReader reader([](uint32_t, size_t) { return true; },
+                            [&](uint32_t id, std::string& body) {
+                              got.emplace_back(id, body);
+                              return true;
+                            },
+                            1024);
+    CHECK(feedAll(reader, bundle, chunk));
+    CHECK(reader.complete());
+    CHECK(!reader.failed());
+    CHECK(reader.entries() == 4);
+    CHECK(got == entries);
+  }
+
+  // An entry nobody wants is counted past, never delivered, and the ones after
+  // it still read. Asked once per entry, with its length.
+  {
+    std::vector<uint32_t> asked;
+    std::vector<size_t> lengths;
+    std::vector<uint32_t> got;
+    hn::BundleReader reader(
+        [&](uint32_t id, size_t length) {
+          asked.push_back(id);
+          lengths.push_back(length);
+          return id != 102;
+        },
+        [&](uint32_t id, std::string&) {
+          got.push_back(id);
+          return true;
+        },
+        1024);
+    CHECK(feedAll(reader, bundle, 5));
+    CHECK(reader.complete());
+    CHECK((asked == std::vector<uint32_t>{101, 102, 103, 104}));
+    CHECK(lengths.size() == 4 && lengths[1] == 11 && lengths[2] == 0);
+    CHECK((got == std::vector<uint32_t>{101, 103, 104}));
+    CHECK(reader.skipped() == 1);
+  }
+
+  // The callback can stop the transfer (a deadline). That is not a malformed
+  // bundle and it is not complete.
+  {
+    int seen = 0;
+    hn::BundleReader reader([](uint32_t, size_t) { return true; },
+                            [&](uint32_t, std::string&) { return ++seen < 2; }, 1024);
+    CHECK(!feedAll(reader, bundle, 64));
+    CHECK(seen == 2);
+    CHECK(!reader.failed());
+    CHECK(!reader.complete());
+    CHECK(!reader.feed("x", 1));  // stays stopped
+  }
+
+  // A transfer cut off mid-article is not complete, and what was whole before
+  // the cut was delivered.
+  {
+    std::vector<uint32_t> got;
+    hn::BundleReader reader([](uint32_t, size_t) { return true; },
+                            [&](uint32_t id, std::string&) {
+                              got.push_back(id);
+                              return true;
+                            },
+                            1024);
+    const std::string cut = bundle.substr(0, bundle.size() - 8);
+    CHECK(feedAll(reader, cut, 16));
+    CHECK(!reader.complete());
+    CHECK((got == std::vector<uint32_t>{101, 102, 103}));
+  }
+
+  // An empty bundle (the header and nothing else) is a complete bundle.
+  {
+    hn::BundleReader reader([](uint32_t, size_t) { return true; }, [](uint32_t, std::string&) { return true; }, 1024);
+    CHECK(feedAll(reader, "HNB1\n", 1));
+    CHECK(reader.complete());
+    CHECK(reader.entries() == 0);
+  }
+
+  // Malformed input is refused rather than guessed at.
+  const char* const bad[] = {
+      "HNB2\n",                  // wrong magic
+      "HNB1\nabc 5\nhello\n",     // id is not a number
+      "HNB1\n101 x\nhello\n",     // length is not a number
+      "HNB1\n101\nhello\n",       // no length
+      "HNB1\n 5\nhello\n",        // no id
+      "HNB1\n101 5\nhelloX",       // body not followed by a newline
+      "HNB1\n101 2000\n",          // longer than the cap
+      "HNB1\n99999999999 5\nhello\n",  // id past 32 bits
+      "HNB1\n123456789012345678901234567890123 5\n",  // header line far too long
+  };
+  for (const char* const doc : bad) {
+    hn::BundleReader reader([](uint32_t, size_t) { return true; }, [](uint32_t, std::string&) { return true; }, 1024);
+    const bool fed = feedAll(reader, doc, 3);
+    CHECK(!fed || !reader.complete());
+    CHECK(reader.failed() || !reader.complete());
+  }
+
+  // The mirror's addresses are the ones the server publishes.
+  CHECK_EQ(hn::mirrorArticleUrl(50826306), "https://crossplay.asir.dev/hn/articles/50826306.md");
+  CHECK_EQ(hn::mirrorThreadUrl(7), "https://crossplay.asir.dev/hn/threads/7.json");
+
+  // The real thing, when the server's copy has been placed next to the test:
+  //   BUNDLE_FILE=/path/articles.bundle host-tests/hackernews/run.sh
+  if (const char* path = std::getenv("BUNDLE_FILE")) {
+    std::FILE* f = std::fopen(path, "rb");
+    CHECK(f != nullptr);
+    if (f != nullptr) {
+      std::string real;
+      char buf[4096];
+      size_t n;
+      while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) real.append(buf, n);
+      std::fclose(f);
+      for (const size_t chunk : {size_t{1}, size_t{1460}}) {
+        int count = 0;
+        size_t bytes = 0;
+        hn::BundleReader reader([](uint32_t, size_t) { return true; },
+                                [&](uint32_t, std::string& body) {
+                                  ++count;
+                                  bytes += body.size();
+                                  (void)hn::splitExtractorResponse(body);
+                                  return true;
+                                },
+                                96u * 1024u);
+        CHECK(feedAll(reader, real, chunk));
+        CHECK(reader.complete());
+        CHECK(count > 0);
+        std::printf("real bundle: %d entries, %zu body bytes, chunk %zu\n", count, bytes, chunk);
+      }
+    }
+  }
+}
+
 int main() {
   testCommentOrdering();
   testCommentTree();
@@ -625,6 +787,7 @@ int main() {
   testExtractorSplit();
   testMarkdownFlattening();
   testKeptFrontPage();
+  testBundle();
 
   std::printf("%d checks, %d failed\n", checksRun, checksFailed);
   return checksFailed == 0 ? 0 : 1;

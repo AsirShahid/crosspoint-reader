@@ -2,6 +2,7 @@
 
 #include <Utf8.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 
@@ -589,6 +590,127 @@ std::vector<size_t> readAheadPlan(const std::vector<Story>& stories, const std::
     if (!have) plan.push_back(i);
   }
   return plan;
+}
+
+// --- The mirror ---------------------------------------------------------------
+
+std::string mirrorArticleUrl(const uint32_t id) {
+  return std::string("https://crossplay.asir.dev/hn/articles/") + std::to_string(id) + ".md";
+}
+
+std::string mirrorThreadUrl(const uint32_t id) {
+  return std::string("https://crossplay.asir.dev/hn/threads/") + std::to_string(id) + ".json";
+}
+
+bool BundleReader::feed(const char* data, size_t length) {
+  if (failed_ || stopped_) return false;
+  size_t i = 0;
+  while (i < length) {
+    switch (state_) {
+      case State::Magic:
+      case State::Header: {
+        const char c = data[i++];
+        if (c != '\n') {
+          // The longest header is a ten digit id, a space and a six digit length.
+          if (line_.size() >= 32) {
+            failed_ = true;
+            return false;
+          }
+          line_.push_back(c);
+          break;
+        }
+        if (state_ == State::Magic) {
+          if (line_ != "HNB1") {
+            failed_ = true;
+            return false;
+          }
+          sawMagic_ = true;
+          state_ = State::Header;
+          line_.clear();
+          break;
+        }
+        if (!endHeader()) return false;
+        break;
+      }
+      case State::Body: {
+        const size_t take = std::min(remaining_, length - i);
+        if (wanted_) body_.append(data + i, take);
+        i += take;
+        remaining_ -= take;
+        if (remaining_ > 0) break;
+        state_ = State::Trailer;
+        if (wanted_) {
+          wanted_ = false;
+          ++entries_;
+          const bool more = entry_(id_, body_);
+          std::string().swap(body_);  // give the buffer back now, not at the next entry
+          if (!more) {
+            stopped_ = true;
+            return false;
+          }
+        } else {
+          ++skipped_;
+        }
+        break;
+      }
+      case State::Trailer:
+        if (data[i++] != '\n') {
+          failed_ = true;
+          return false;
+        }
+        state_ = State::Header;
+        break;
+    }
+  }
+  return true;
+}
+
+bool BundleReader::endHeader() {
+  const size_t space = line_.find(' ');
+  if (space == std::string::npos || space == 0 || space + 1 >= line_.size()) {
+    failed_ = true;
+    return false;
+  }
+  uint64_t id = 0;
+  uint64_t len = 0;
+  for (size_t k = 0; k < line_.size(); ++k) {
+    if (k == space) continue;
+    const char c = line_[k];
+    if (c < '0' || c > '9') {
+      failed_ = true;
+      return false;
+    }
+    uint64_t& into = k < space ? id : len;
+    into = into * 10 + static_cast<uint64_t>(c - '0');
+    if (id > 0xFFFFFFFFull || len > maxBody_) {
+      failed_ = true;
+      return false;
+    }
+  }
+  line_.clear();
+  id_ = static_cast<uint32_t>(id);
+  remaining_ = static_cast<size_t>(len);
+  wanted_ = id_ != 0 && want_(id_, remaining_);
+  body_.clear();
+  if (wanted_) body_.reserve(remaining_);
+  if (remaining_ == 0) {
+    // Nothing to read: finish the entry here, then expect its newline.
+    state_ = State::Trailer;
+    if (wanted_) {
+      wanted_ = false;
+      ++entries_;
+      std::string empty;
+      if (!entry_(id_, empty)) {
+        stopped_ = true;
+        return false;
+      }
+    } else {
+      ++skipped_;
+    }
+  } else {
+    state_ = State::Body;
+  }
+  return true;
 }
 
 }  // namespace hn

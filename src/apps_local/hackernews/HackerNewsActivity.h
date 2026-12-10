@@ -104,6 +104,17 @@ class HackerNewsActivity final : public Activity {
   // paragraphs) only on Ok. Headless, it gives up at deadlineMs_.
   enum class Extract : uint8_t { Ok, Unreadable, Failed };
   Extract extractArticle(const hn::Story& story, std::string& document);
+  // The gate and the flattening, for an extractor answer already in hand: one
+  // fetched by extractArticle or cut out of the mirror's bundle.
+  Extract judgeExtracted(const hn::Story& story, const std::string& response, std::string& document);
+  // Ids of the articles kept in kFrontDir.
+  static std::vector<uint32_t> keptIds();
+  // The mirror's one-file bundle of articles. Done: read through to its end (or
+  // nothing was missing). Late: the sleep budget ran out first. Failed: could
+  // not be read, so the caller asks the extractor itself. `read` counts the
+  // readable articles kept.
+  enum class BundleResult : uint8_t { Done, Late, Failed };
+  BundleResult readAheadBundle(const std::vector<uint32_t>& kept, int& read);
   // An article, or the gate's verdict on its page, into kFrontDir.
   void keepArticle(const hn::Story& story, bool readable, const std::string& document);
   // The selected story's kept article or verdict, shown with no radio. False

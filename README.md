@@ -235,14 +235,19 @@ Most of the shelf never touches the network. Of the parts that do:
   York Times itself only for the day or two that mirror has not caught up with,
   never for a day after today; Trivia's question pack and xkcd's comics are downloaded once onto
   the card.
-- **Opening a Hacker News article sends its URL to a third party.** The story
-  list comes from the public [Algolia API](https://hn.algolia.com/api), and
-  opening an article proxies it through [r.jina.ai](https://r.jina.ai) to get
-  readable text back, so that service learns what you read. With **Settings >
-  System > Refresh Apps On Sleep** on (the default), the links of the top
-  stories also go to it while the reader sleeps, read ahead whether or not you
-  open them, once a front page has been loaded by hand. It is a choice, not an
-  accident, which is why it is written here.
+- **Hacker News articles are read through a third party, by the project's server.**
+  The front page, the comment threads and the article text are all fetched from
+  `crossplay.asir.dev` (one front-page file, one file holding every article, one
+  file per thread), a mirror the project's server refreshes every 20 minutes from
+  the public [Algolia API](https://hn.algolia.com/api) and from
+  [r.jina.ai](https://r.jina.ai), which turns a link into readable text. So that
+  service learns the address of every link on the front page, whether or not you
+  open it, and the project's server sees which front page, thread or article your
+  reader asked for. Your reader no longer sends a link to either of them. If the
+  mirror cannot answer, the reader asks Algolia and r.jina.ai itself, one article
+  at a time, and then r.jina.ai learns what you open (and, with **Settings >
+  System > Refresh Apps On Sleep** on, the top stories' links while the reader
+  sleeps). It is a choice, not an accident, which is why it is written here.
 - **Developer Mode is off** until you turn it on. While it is on the device
   will not deep-sleep, and the panel says so.
 

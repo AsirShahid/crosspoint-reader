@@ -7,6 +7,7 @@
 #include <Utf8.h>
 #include <WiFi.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <ctime>
 
@@ -469,14 +470,29 @@ const hn::Story* HackerNewsActivity::currentStory() const {
 }
 
 bool HackerNewsActivity::fetchFrontPage() {
-  if (HttpDownloader::downloadToFile(kFrontPageUrl, kFrontPageTmp) != HttpDownloader::OK) {
-    LOG_ERR("HN", "front page fetch failed");
-    Storage.remove(kFrontPageTmp);
-    return false;
+  // The mirror first: it agrees to the 2 KB TLS records this radio can afford,
+  // where Algolia sends 16 KB ones and the app answered "Could not reach Hacker
+  // News" with the same address working from a laptop. Its file is Algolia's
+  // answer byte for byte, so the one parser reads both. Any trouble with it --
+  // down, stale-empty, unparseable -- falls through to Algolia itself.
+  bool parsed = false;
+  if (HttpDownloader::downloadToFile(hn::kMirrorFrontUrl, kFrontPageTmp) == HttpDownloader::OK) {
+    parsed = parseFrontPage(kFrontPageTmp);
+    if (!parsed) LOG_ERR("HN", "mirror front page did not parse");
+  } else {
+    LOG_ERR("HN", "mirror front page fetch failed (HTTP %d)", HttpDownloader::lastStatus());
   }
-  if (!parseFrontPage(kFrontPageTmp)) {
+  if (!parsed) {
     Storage.remove(kFrontPageTmp);
-    return false;
+    if (HttpDownloader::downloadToFile(kFrontPageUrl, kFrontPageTmp) != HttpDownloader::OK) {
+      LOG_ERR("HN", "front page fetch failed");
+      Storage.remove(kFrontPageTmp);
+      return false;
+    }
+    if (!parseFrontPage(kFrontPageTmp)) {
+      Storage.remove(kFrontPageTmp);
+      return false;
+    }
   }
   keepFrontPage();
 
@@ -578,28 +594,51 @@ void HackerNewsActivity::keepFrontPage() {
 
 HackerNewsActivity::Extract HackerNewsActivity::extractArticle(const hn::Story& story, std::string& document) {
   std::string response;
-  std::string url = hn::kExtractorPrefix;
-  url += story.url;
-  bool overLimit = false;
   bool late = false;
   const bool headless = headless_;
   const uint32_t deadline = deadlineMs_;
-  const bool ok = HttpDownloader::fetchUrl(url, [&](const uint8_t* data, const size_t len) {
-    // Asked as each chunk lands, so a slow page cannot carry a sleep refresh
-    // past its budget by more than one chunk's wait.
-    if (headless && static_cast<int32_t>(millis() - deadline) >= 0) {
-      late = true;
-      return false;
-    }
-    if (response.size() + len > hn::kMaxArticleBytes) {
-      overLimit = true;
-      return false;
-    }
-    response.append(reinterpret_cast<const char*>(data), len);
-    return true;
-  });
-  if (late || (!ok && !overLimit)) return Extract::Failed;
 
+  // One request for `url` into `response`. False when it failed or ran late;
+  // `late` says which, because a late fetch must not be retried elsewhere.
+  const auto pull = [&](const std::string& url) {
+    response.clear();
+    bool overLimit = false;
+    const bool ok = HttpDownloader::fetchUrl(url, [&](const uint8_t* data, const size_t len) {
+      // Asked as each chunk lands, so a slow page cannot carry a sleep refresh
+      // past its budget by more than one chunk's wait.
+      if (headless && static_cast<int32_t>(millis() - deadline) >= 0) {
+        late = true;
+        return false;
+      }
+      if (response.size() + len > hn::kMaxArticleBytes) {
+        overLimit = true;
+        return false;
+      }
+      response.append(reinterpret_cast<const char*>(data), len);
+      return true;
+    });
+    return !late && (ok || overLimit);
+  };
+
+  // The mirror already holds the extractor's answer for the front page's
+  // stories, on a host this radio can talk to, so a story that is on it costs
+  // one small request instead of the extractor's handshake and eight second
+  // wait. A story it lacks (404) or a mirror that is down falls through to the
+  // extractor, which is what every article used to cost.
+  bool got = false;
+  if (story.id != 0) got = pull(hn::mirrorArticleUrl(story.id));
+  if (late) return Extract::Failed;
+  if (!got) {
+    std::string url = hn::kExtractorPrefix;
+    url += story.url;
+    got = pull(url);
+    if (!got) return Extract::Failed;
+  }
+  return judgeExtracted(story, response, document);
+}
+
+HackerNewsActivity::Extract HackerNewsActivity::judgeExtracted(const hn::Story& story, const std::string& response,
+                                                               std::string& document) {
   const hn::Extracted extracted = hn::splitExtractorResponse(response);
 
   // The paid half of the gate, and the whole reason this app can promise an
@@ -717,6 +756,65 @@ bool HackerNewsActivity::sleepRefreshDue() {
   return sleeprefresh::due(nowOrZero(), readStamp());
 }
 
+std::vector<uint32_t> HackerNewsActivity::keptIds() {
+  std::vector<uint32_t> kept;
+  for (const String& name : Storage.listFiles(hn::kFrontDir, 4 * kMaxStories + 8)) {
+    const uint32_t id = hn::keptArticleId(name.c_str());
+    if (id != 0) kept.push_back(id);
+  }
+  return kept;
+}
+
+HackerNewsActivity::BundleResult HackerNewsActivity::readAheadBundle(const std::vector<uint32_t>& kept, int& read) {
+  // Every story on the page that is a link and is not kept yet. The bundle is
+  // cheap by the byte rather than by the request, so the cap that protected the
+  // extractor's rate limit (kMaxReadAhead) does not apply to it.
+  std::vector<uint32_t> wanted;
+  for (const size_t index : hn::readAheadPlan(stories_, kept, kMaxStories)) wanted.push_back(stories_[index].id);
+  if (wanted.empty()) return BundleResult::Done;  // everything is kept: no radio at all
+
+  const uint32_t startedAt = millis();
+  bool late = false;
+  hn::BundleReader reader(
+      [&wanted](const uint32_t id, const size_t length) {
+        if (std::find(wanted.begin(), wanted.end(), id) == wanted.end()) return false;
+        // The entry is held whole while it is judged. Skip one the heap cannot
+        // take rather than let an allocation inside it end the device.
+        return ESP.getMaxAllocHeap() > length + 24u * 1024u;
+      },
+      [&](const uint32_t id, std::string& body) {
+        if (static_cast<int32_t>(deadlineMs_ - millis()) < 0) {
+          late = true;
+          return false;
+        }
+        for (const hn::Story& story : stories_) {
+          if (story.id != id) continue;
+          std::string document;
+          const Extract result = judgeExtracted(story, body, document);
+          keepArticle(story, result == Extract::Ok, document);
+          if (result == Extract::Ok) ++read;
+          break;
+        }
+        return true;
+      },
+      hn::kMaxArticleBytes);
+
+  size_t bytes = 0;
+  const bool ok = HttpDownloader::fetchUrl(hn::kMirrorBundleUrl, [&](const uint8_t* data, const size_t len) {
+    if (static_cast<int32_t>(deadlineMs_ - millis()) < 0) {
+      late = true;
+      return false;
+    }
+    bytes += len;
+    return reader.feed(reinterpret_cast<const char*>(data), len);
+  });
+  LOG_INF("HN", "bundle: %d kept, %d not wanted, %u bytes in %u ms%s", reader.entries(), reader.skipped(),
+          static_cast<unsigned>(bytes), static_cast<unsigned>(millis() - startedAt),
+          late ? " (out of time)" : (ok && reader.complete() ? "" : " (incomplete)"));
+  if (late) return BundleResult::Late;
+  return ok && reader.complete() ? BundleResult::Done : BundleResult::Failed;
+}
+
 int HackerNewsActivity::refreshOnSleep(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                        const uint32_t deadlineMs) {
   // An instance that is never entered: no onEnter, no render, no input. Only
@@ -733,13 +831,16 @@ int HackerNewsActivity::refreshOnSleep(GfxRenderer& renderer, MappedInputManager
     LOG_ERR("HN", "could not write the refresh stamp");
   }
 
-  std::vector<uint32_t> kept;
-  for (const String& name : Storage.listFiles(hn::kFrontDir, 4 * kMaxStories + 8)) {
-    const uint32_t id = hn::keptArticleId(name.c_str());
-    if (id != 0) kept.push_back(id);
-  }
+  std::vector<uint32_t> kept = keptIds();
 
+  // One file with every article the mirror holds, instead of one request each.
+  // Done and Late are answers; only a bundle that could not be read falls
+  // through to asking the extractor story by story, as this app always used to.
   int read = 0;
+  const BundleResult bundle = self->readAheadBundle(kept, read);
+  if (bundle != BundleResult::Failed) return read;
+  kept = keptIds();
+
   int failedInARow = 0;
   for (const size_t index : hn::readAheadPlan(self->stories_, kept)) {
     if (static_cast<int32_t>(deadlineMs - millis()) < static_cast<int32_t>(kMinReadAheadMs)) break;
@@ -773,17 +874,29 @@ bool HackerNewsActivity::fetchComments() {
   readingSaved_ = false;
 
   std::vector<hn::Comment> comments;
-  hn::CommentScanner scanner(comments, {});
-
-  char url[96];
-  std::snprintf(url, sizeof(url), "%s%lu", kItemUrlPrefix, static_cast<unsigned long>(story->id));
+  int totalSeen = 0;
+  bool truncated = false;
 
   // Scanned off the socket, never assembled: the biggest thread measured was
   // 249KB of JSON for 146KB of text, and this device should not hold either.
-  const bool ok = HttpDownloader::fetchUrl(url, [&scanner](const uint8_t* data, const size_t len) {
-    return scanner.feed(reinterpret_cast<const char*>(data), len);
-  });
-  if (!ok) {
+  // A fresh scanner per attempt, so a mirror that dropped halfway leaves no
+  // half a thread behind for the fallback to append to.
+  const auto scan = [&](const std::string& url) {
+    comments.clear();
+    hn::CommentScanner scanner(comments, {});
+    const bool ok = HttpDownloader::fetchUrl(url, [&scanner](const uint8_t* data, const size_t len) {
+      return scanner.feed(reinterpret_cast<const char*>(data), len);
+    });
+    totalSeen = scanner.totalSeen();
+    truncated = scanner.truncated();
+    return ok;
+  };
+
+  // The mirror's copy of Algolia's answer first, for the reason the front page
+  // is read from it; Algolia itself when the mirror has none.
+  char url[96];
+  std::snprintf(url, sizeof(url), "%s%lu", kItemUrlPrefix, static_cast<unsigned long>(story->id));
+  if (!scan(hn::mirrorThreadUrl(story->id)) && !scan(url)) {
     LOG_ERR("HN", "thread fetch failed");
     return false;
   }
@@ -817,14 +930,14 @@ bool HackerNewsActivity::fetchComments() {
 
   if (comments.empty()) {
     document_ = story->url.empty() ? "No comments yet.\n" : "No comments on this one yet.\n";
-  } else if (scanner.truncated()) {
+  } else if (truncated) {
     char note[80];
     std::snprintf(note, sizeof(note), "\nShowing the first %d of %d comments.\n", static_cast<int>(comments.size()),
-                  scanner.totalSeen());
+                  totalSeen);
     document_ += note;
   }
 
-  LOG_INF("HN", "thread: kept %d of %d comments, %d bytes", static_cast<int>(comments.size()), scanner.totalSeen(),
+  LOG_INF("HN", "thread: kept %d of %d comments, %d bytes", static_cast<int>(comments.size()), totalSeen,
           static_cast<int>(document_.size()));
   showDocument(story->title.c_str(), true);
   return true;
