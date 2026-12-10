@@ -221,6 +221,15 @@ void finish(const int status, const char* outcome) {
   char size[24] = "";
   if (r.total > 0) snprintf(size, sizeof(size), " of %u", static_cast<unsigned>(r.total));
 
+  // A request that went cleanly and quickly is one line: the log holds 24 KB
+  // between uploads, and a sleep refresh that reads twenty articles would
+  // otherwise spend most of it saying nothing went wrong.
+  const bool clean = outcome != nullptr && strcmp(outcome, "complete") == 0 && r.attempts <= 1 && r.traceLines == 0;
+  if (clean && ms < 3000) {
+    LOG_INF(kTag, "%s %s: complete, status %d, %u B in %u ms, rssi %d dBm", r.tag, r.name, status,
+            static_cast<unsigned>(r.bytes), static_cast<unsigned>(ms), static_cast<int>(r.rssiStart));
+    return;
+  }
   LOG_INF(kTag, "%s %s: %s, status %d, %u%s B in %u ms, %s", r.tag, r.name, outcome ? outcome : "", status,
           static_cast<unsigned>(r.bytes), size, static_cast<unsigned>(ms), rate);
 

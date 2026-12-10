@@ -23,7 +23,10 @@ tell a reader.
   either a site's address or a feed's, and removes feeds. The panel says what
   happened in a sentence: "Adding kottke.org...", "Added Kottke.", "No feed at
   that address."
-- **Refresh happens when the app opens**, over Wi-Fi. FORK: and, with
+- **Refresh happens when the app opens**, over Wi-Fi, for the feeds not read
+  in the last half hour, longest-unread first (FORK, 2026-12-10; see
+  Refreshing). **REFRESH** on the band reads every feed on demand, or the one
+  feed the list is narrowed to. FORK: and, with
   **Settings > System > Refresh Apps On Sleep** on (the default), once more
   behind the sleep screen when the reader is put down, at most every six hours
   per list, on the same saved-network join Sync On Sleep uses and never below
@@ -180,17 +183,40 @@ long as the app is open, and adding a feed says why it cannot.
 
 ## Refreshing
 
-Every feed in one loop pass, painting "REFRESHING", the feed's name and "n of
-m" before each. The pass holds the loop for as long as it runs, so it pumps
-input itself, between feeds and every 50ms inside each download, connecting
-and waiting included, and answers Back, the Home gesture and a tap on STOP.
-Stopping abandons the feed in hand, which keeps its old posts and is not marked
-FAILED; the feeds already read stand. The Home gesture only stops the refresh:
-the event is consumed by this pump, so a second one goes home.
+The feeds a refresh reads, in one loop pass, painting "REFRESHING", the feed's
+name and "n of m" before each. The pass holds the loop for as long as it runs,
+so it pumps input itself, between feeds and every 50ms inside each download,
+connecting and waiting included, and answers Back, the Home gesture and taps on
+STOP and SKIP. Stopping abandons the feed in hand, which keeps its old posts and
+is not marked FAILED; the feeds already read stand. The Home gesture only stops
+the refresh: the event is consumed by this pump, so a second one goes home.
+
+FORK, 2026-12-10, from Asir's first device log (HOOPS: the Ringer 64 s for
+215 KB, teamziller.com 194 s for 38 KB, every feed behind them waiting):
+
+- **Which feeds, in which order.** `rss::refreshOrder` over `Feed.checked`, the
+  Unix time a refresh last finished with each feed (a fourth field in
+  `feeds.tsv`; the header stays at 1, so the build before reads the list and
+  ignores it). Feeds never checked come first, then the longest unchecked.
+  Opening the app reads only feeds checked more than `kFreshOnOpenSeconds`
+  (30 min) ago, and joins no Wi-Fi when none are; the band's REFRESH reads them
+  all (or one, over a narrowed list); the sleep refresh reads them all. A STOP
+  leaves the feed in hand unchecked, so the next refresh starts with it rather
+  than with the first feed in the list.
+- **A share each.** `kFeedBudgetMs` (45 s) from the start of a feed's request.
+  Past it the fetch is cut: what was parsed is kept the way a feed over the size
+  limit is, and the refresh goes on. A cut with nothing usable marks the feed
+  FAILED ("nothing usable in 45 s"). SKIP, beside STOP whenever more than one
+  feed is due, is the same cut by hand, except a skip with nothing usable
+  leaves the feed's old mark alone.
+- **The meter.** The waiting screen draws `network/NetMeter.h`'s line under the
+  message ("38 KB of 100 KB at 3.1 KB/s", "nothing for 12 s", "Reconnecting
+  (try 2)") and a bar when the server sent a length, repainted every 2.5 s while
+  the download holds the loop (`Activity::drawsNetMeter`).
 
 Feeds are fetched through `RssFetch`, the same resumable SecureHttpClient GET
-`HttpDownloader` makes, with a 20 second timeout instead of 60 and a poll that
-runs while it waits. `HttpDownloader` only calls back once body bytes arrive,
+`HttpDownloader` makes, with a poll that runs while it waits (the 60 s socket
+timeout is `HttpDownloader`'s since 2.1.0-ble.26). `HttpDownloader` only calls back once body bytes arrive,
 so a host that never answered held STOP dead for minutes; it is CrossPoint's
 file, so the variant lives here. This is the one place the app calls
 `mappedInput.update()`, which the input-pump rule allows exactly because
