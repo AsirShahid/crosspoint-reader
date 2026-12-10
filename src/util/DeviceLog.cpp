@@ -16,6 +16,7 @@
 #include <string>
 
 #include "DeviceLogCore.h"
+#include "network/NetMeter.h"
 #include "sync/SyncRequest.h"
 #include "util/DeviceHostname.h"
 #include "util/UrlUtils.h"
@@ -50,6 +51,7 @@ uint32_t sentTo = 0;      // bytes of the current file the server has
 uint32_t fileBytes = 0;   // size of the current file
 unsigned long lastFailureAt = 0;
 bool lastUploadFailed = false;
+uint32_t failedSleepSends = 0;  // sleeps in a row whose own join or send failed; 3rd number in the pos file
 
 // Called from logPrintf on any task. Short, takes no allocation, logs nothing.
 void sink(const char* line) {
@@ -62,21 +64,27 @@ void sink(const char* line) {
 
 void savePos() {
   char text[40];
-  snprintf(text, sizeof(text), "%u %u\n", static_cast<unsigned>(generation), static_cast<unsigned>(sentTo));
+  // Firmware before ble.31 reads the first two numbers and ignores the third.
+  snprintf(text, sizeof(text), "%u %u %u\n", static_cast<unsigned>(generation), static_cast<unsigned>(sentTo),
+           static_cast<unsigned>(failedSleepSends));
   Storage.writeFile(kPosPath, String(text));
 }
 
 void loadPos() {
   generation = 0;
   sentTo = 0;
+  failedSleepSends = 0;
   char text[40] = {};
   if (Storage.readFileToBuffer(kPosPath, text, sizeof(text) - 1) > 0) {
     unsigned g = 0;
     unsigned s = 0;
-    if (sscanf(text, "%u %u", &g, &s) == 2) {
+    unsigned f = 0;
+    const int got = sscanf(text, "%u %u %u", &g, &s, &f);
+    if (got >= 2) {
       generation = g;
       sentTo = s;
     }
+    if (got == 3) failedSleepSends = f;
   }
   fileBytes = 0;
   HalFile f;
@@ -100,6 +108,8 @@ void rotateIfNeeded() {
   savePos();
   LOG_INF(kTag, "device.log rotated; %u bytes were never sent", static_cast<unsigned>(unsent));
 }
+
+bool canUpload() { return KOREADER_STORE.hasCredentials() && !KOREADER_STORE.getServerUrl().empty(); }
 
 }  // namespace
 
@@ -174,9 +184,9 @@ void begin() {
 bool uploadIfOnline() {
   if (!active) return false;
   if (WiFi.status() != WL_CONNECTED) return false;
-  if (KOREADER_STORE.usesBluetooth() || !KOREADER_STORE.hasCredentials() || KOREADER_STORE.getServerUrl().empty()) {
-    return false;
-  }
+  // Not gated on Sync Connection: the log always goes straight over Wi-Fi (SyncRequest), and
+  // gating it on "Phone" meant a reader set that way never sent its log at all.
+  if (!canUpload()) return false;
   if (lastUploadFailed && millis() - lastFailureAt < kRetryAfterFailureMs) return false;
   flush();
   if (fileBytes <= sentTo) return true;
@@ -222,10 +232,33 @@ bool uploadIfOnline() {
       return false;
     }
     lastUploadFailed = false;
+    failedSleepSends = 0;
     sentTo += static_cast<uint32_t>(used);
     savePos();
   }
   return true;
+}
+
+void sendOnSleep(bool (*join)()) {
+  if (!active) return;
+  flush();
+  if (WiFi.status() != WL_CONNECTED) {
+    if (join == nullptr) return;
+    const uint32_t unsent = fileBytes > sentTo ? fileBytes - sentTo : 0;
+    const bool downloaded = netmeter::ranSince(0);
+    if (!sleepJoinWanted(canUpload(), unsent, downloaded, failedSleepSends)) return;
+    LOG_INF(kTag, "joining Wi-Fi to send %u B of log (%s)", static_cast<unsigned>(unsent),
+            downloaded ? "downloads this wake" : "backlog");
+    const bool sent = join() && uploadIfOnline();
+    if (!sent) {
+      if (failedSleepSends < 255) failedSleepSends++;
+      savePos();
+      LOG_INF(kTag, "log not sent on sleep (%u in a row); it waits on the card",
+              static_cast<unsigned>(failedSleepSends));
+    }
+    return;
+  }
+  uploadIfOnline();
 }
 
 }  // namespace devicelog

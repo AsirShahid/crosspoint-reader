@@ -927,9 +927,14 @@ void enterDeepSleep(bool fromTimeout = false, bool unattended = false) {
   // has nobody who will open an app before the next attended sleep anyway.
   if (!unattended) refreshAppsOnSleep(bluetoothStopped);
 
-  // FORK: send the log while the radio is still up from the syncs above (a no-op over Bluetooth
-  // or offline), then make sure what is left reaches the card before the chip resets.
-  devicelog::uploadIfOnline();
+  // FORK: send the log while the radio is still up from the syncs above. When nothing joined it
+  // (syncs through the phone, no app due) and this wake downloaded something, join for the log
+  // itself. Then make sure what is left reaches the card before the chip resets.
+  bool mayJoinForLog = bluetoothStopped && !unattended;
+#if FREEINK_DEVICE_PICCO
+  if (gpio.isUsbConnected()) mayJoinForLog = false;  // same reason the sleep book sync skips USB
+#endif
+  devicelog::sendOnSleep(mayJoinForLog ? +[]() { return joinWifiForSleep(false); } : nullptr);
   devicelog::flush();
 
   // Tear down WiFi so the modem power domain isn't held alive across deep sleep.

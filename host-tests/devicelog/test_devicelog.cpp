@@ -123,6 +123,20 @@ int main() {
     }
     CHECK(back == original, "escape then decode round-trips");
   }
+  {
+    using devicelog::kSleepJoinBacklog;
+    using devicelog::sleepJoinWanted;
+    // Asir's case: every sync through the phone, a HOOPS refresh this wake, a few KB of NET lines.
+    CHECK(sleepJoinWanted(true, 3000, true, 0), "downloads this wake send a small log");
+    CHECK(sleepJoinWanted(true, 3000, true, 9), "downloads this wake send even after failed sleeps");
+    CHECK(!sleepJoinWanted(true, 3000, false, 0), "a small log and no downloads costs no join");
+    CHECK(sleepJoinWanted(true, kSleepJoinBacklog, false, 0), "a backlog sends on its own");
+    CHECK(!sleepJoinWanted(true, kSleepJoinBacklog - 1, false, 0), "just under the backlog does not");
+    CHECK(sleepJoinWanted(true, kSleepJoinBacklog, false, 1), "one failed sleep send still retries the backlog");
+    CHECK(!sleepJoinWanted(true, 100000, false, 2), "two failed sleep sends stop the backlog joins");
+    CHECK(!sleepJoinWanted(false, 100000, true, 0), "no login, no join");
+    CHECK(!sleepJoinWanted(true, 0, true, 0), "nothing unsent, no join");
+  }
   std::printf("devicelog: %d checks, %d failed\n", checks, failed);
   return failed == 0 ? 0 : 1;
 }

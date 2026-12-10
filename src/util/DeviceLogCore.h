@@ -72,6 +72,22 @@ class Ring {
   uint32_t dropped_ = 0;
 };
 
+// Whether a sleep should join Wi-Fi only to send the log, when nothing else at that
+// sleep joined it (every sync goes through the phone, no app was due). Yes after any
+// download this wake: its NET lines are what the log is for, and the person was just
+// on Wi-Fi. Yes for a backlog of kSleepJoinBacklog unsent bytes, so a reader that never
+// syncs over Wi-Fi still sends its log now and then, but not after kSleepJoinTries
+// such sends in a row failed (out of range, server down): each would cost a join on
+// every sleep. Never without a login to send with, or with nothing to send.
+constexpr uint32_t kSleepJoinBacklog = 16 * 1024;
+constexpr uint32_t kSleepJoinTries = 2;
+inline bool sleepJoinWanted(const bool canUpload, const uint32_t unsent, const bool downloadedThisWake,
+                            const uint32_t failedSleepSends) {
+  if (!canUpload || unsent == 0) return false;
+  if (downloadedThisWake) return true;
+  return unsent >= kSleepJoinBacklog && failedSleepSends < kSleepJoinTries;
+}
+
 // Writes the JSON-escaped form of in[0..n) into out (cap bytes, no terminator),
 // stopping BEFORE a character that would not fit. Returns how many input bytes
 // were consumed and sets *written to the bytes produced. Bytes >= 0x80 pass

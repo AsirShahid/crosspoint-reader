@@ -47,6 +47,22 @@ python3 -m pip install pyserial colorama matplotlib
 python3 scripts/debugging_monitor.py
 ```
 
+## The device log on the server
+
+FORK. Every `LOG_INF`/`LOG_ERR` line also goes to `/.crosspoint/device.log` on the card and is
+sent to `<sync server>/inbox/log` (reader-inbox keeps it per device), at most 24 KB per send:
+
+- whenever the reader is on Wi-Fi at the end of Sync Books, a progress sync or a sleep. Sync
+  Connection does not matter: the log always goes straight over Wi-Fi, never through the phone
+  relay (before ble.31 a reader set to Phone never sent it);
+- on a sleep that nothing else took onto Wi-Fi, the sleep joins Wi-Fi for the log itself when
+  that wake downloaded anything (HOOPS, xkcd, an update check...) or 16 KB wait unsent. The
+  backlog joins stop after two failed sends in a row until one gets through; the download case
+  always tries. Below 20% battery no sleep joins at all.
+
+The rule is `devicelog::sleepJoinWanted` in `src/util/DeviceLogCore.h`, pinned by
+`host-tests/devicelog`. Opt out with `/.crosspoint/no-device-log` on the card.
+
 ## Useful bug report contents
 
 - Firmware version and build environment
