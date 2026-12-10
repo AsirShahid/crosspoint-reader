@@ -201,7 +201,9 @@ bool BookSyncActivity::loadManifest() {
           body.append(reinterpret_cast<const char*>(data), len);
           return true;
         },
-        pump, &manifestCancel);
+        // The login fetchUrl sent before the fetch became cancellable (ble.22 dropped it, and the
+        // server has answered every Wi-Fi Sync Books with 401 since).
+        pump, &manifestCancel, KOREADER_STORE.getUsername(), KOREADER_STORE.getPassword());
     fetched = fetchedResult == HttpDownloader::OK;
     if (tooBig) fetched = false;
     if (manifestCancel) {

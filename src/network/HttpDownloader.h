@@ -98,10 +98,12 @@ class HttpDownloader {
    * fetchUrl for a caller that blocks its task and must still be cancellable:
    * `pump` is called about every 50 ms through connect, headers and body (so
    * the caller can poll input), and a true *cancelFlag ends the request with
-   * ABORTED. Returns OK, ABORTED, or another DownloadError.
+   * ABORTED. Returns OK, ABORTED, or another DownloadError. `username` and
+   * `password` are sent as fetchUrl sends them (Sync Books' manifest needs them).
    */
   static DownloadError fetchUrlAbortable(const std::string& url, const DataCallback& onData,
-                                         const ProgressCallback& pump, const bool* cancelFlag);
+                                         const ProgressCallback& pump, const bool* cancelFlag,
+                                         const std::string& username = "", const std::string& password = "");
 
   /**
    * POST an application/x-www-form-urlencoded body (e.g. an OAuth token

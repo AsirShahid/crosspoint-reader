@@ -257,13 +257,14 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
 }
 
 HttpDownloader::DownloadError HttpDownloader::fetchUrlAbortable(const std::string& url, const DataCallback& onData,
-                                                                const ProgressCallback& pump,
-                                                                const bool* cancelFlag) {
+                                                                const ProgressCallback& pump, const bool* cancelFlag,
+                                                                const std::string& username,
+                                                                const std::string& password) {
   LOG_DBG("HTTP", "Fetching (cancellable): %s", url.c_str());
   freeink::FetchSink sink;
   sink.write = onData;
   sink.progress = pump;
-  return runGetSecure(url, "", "", {}, sink, cancelFlag);
+  return runGetSecure(url, username, password, {}, sink, cancelFlag);
 }
 
 bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData, const FetchOptions& options) {
